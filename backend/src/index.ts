@@ -1,0 +1,107 @@
+
+import express from 'express';
+import http from 'http';
+import { Server } from 'socket.io';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import authRoutes from './routes/auth';
+import scraperRoutes from './routes/scraper';
+import trackingRoutes from './routes/tracking';
+import { GmailMonitor } from './workers/gmailMonitor';
+import { AIWorker } from './workers/aiWorker';
+import morgan from 'morgan';
+import rateLimit from 'express-rate-limit';
+import { logger } from './utils/logger';
+
+dotenv.config();
+
+const app = express();
+const server = http.createServer(app);
+
+// Start Background Workers
+GmailMonitor.startMonitoring();
+AIWorker.startWorker();
+
+// Configure CORS
+app.use(
+  cors({
+    origin: process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',') : ['http://localhost:3000', 'http://localhost:3001'],
+    credentials: true,
+  }),
+);
+
+app.use(express.json());
+
+// Request logging
+app.use(morgan('tiny', {
+  stream: { write: (message) => logger.info(message.trim()) }
+}));
+
+// Rate limiting
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 100, // Limit each IP to 100 requests per `window` (here, per 15 minutes)
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: 'Too many requests from this IP, please try again after 15 minutes'
+});
+
+// Apply rate limiting to all /api routes
+app.use('/api/', apiLimiter);
+
+// Socket.IO Setup
+const io = new Server(server, {
+  cors: {
+    origin: process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',') : ['http://localhost:3000', 'http://localhost:3001'],
+    methods: ['GET', 'POST'],
+    credentials: true,
+  },
+});
+
+io.on('connection', (socket) => {
+  console.log('Client connected:', socket.id);
+
+  // Allow user to join a room associated with their user ID
+  socket.on('join-room', (userId) => {
+    if (userId) {
+      socket.join(userId);
+      console.log(`Socket ${socket.id} joined room: ${userId}`);
+    }
+  });
+
+  socket.on('disconnect', () => {
+    console.log('Client disconnected:', socket.id);
+  });
+});
+
+// Basic Health Check
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'OK', timestamp: new Date() });
+});
+
+// Routes
+import campaignRoutes from './routes/campaigns';
+
+app.use('/api/auth', authRoutes);
+app.use('/api/scraper', scraperRoutes);
+app.use('/api/track', trackingRoutes);
+app.use('/api/campaigns', campaignRoutes);
+
+const PORT = process.env.PORT || 5000;
+if (process.env.NODE_ENV !== 'test' && !process.env.SKIP_SERVER_LISTEN) {
+  server
+    .listen(PORT, () => {
+      console.log(`Backend server running on port ${PORT}`);
+    })
+    .on('error', (err: any) => {
+      if (err.code === 'EADDRINUSE') {
+        console.warn(`[Backend] Port ${PORT} is already in use; running in existing instance.`);
+      } else {
+        console.error('[Backend] Server listen error:', err);
+      }
+    });
+}
+
+export { io };
+
+

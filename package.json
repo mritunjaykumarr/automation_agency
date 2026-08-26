@@ -1,0 +1,17 @@
+{
+  "name": "automation_agency",
+  "version": "1.0.0",
+  "description": "A fully automated AI-powered lead generation and outreach platform that enables users to authenticate with Google, automatically discover business leads, generate personalized emails using AI, send bulk outreach campaigns, manage follow-ups, and schedule meetings—all from a centralized dashboard.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "prepare": "husky"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "husky": "^9.1.7",
+    "lint-staged": "^16.4.0"
+  }
+}

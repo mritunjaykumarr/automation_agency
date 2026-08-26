@@ -1,0 +1,209 @@
+import { supabase } from './supabase';
+import { logger } from '../utils/logger';
+import { io } from '../index';
+
+export interface AccountSendingConfig {
+  userId: string;
+  gmailEmail?: string | undefined;
+  dailyLimit: number;          // Default: 5
+  sendDelaySeconds: number;    // Default: 30
+  cooldownHours: number;       // Default: 24
+  emailsSentToday: number;
+  lastSentTime?: string | undefined;
+  cooldownStartTime?: string | undefined;
+  nextAvailableTime?: string | undefined;
+  isCooldownActive: boolean;
+  currentSendingStatus: 'idle' | 'sending' | 'cooldown_active' | 'daily_limit_reached' | 'paused' | 'stopped' | 'blocked_api_limit';
+}
+
+class AccountSendingTracker {
+  // In-memory store per user ID
+  private trackerMap = new Map<string, AccountSendingConfig>();
+
+  /**
+   * Initializes or fetches tracker for a user
+   */
+  public async getAccountConfig(userId: string): Promise<AccountSendingConfig> {
+    let config = this.trackerMap.get(userId);
+
+    if (!config) {
+      // Default configuration
+      config = {
+        userId,
+        dailyLimit: parseInt(process.env.DEFAULT_DAILY_LIMIT || '5', 10),
+        sendDelaySeconds: parseInt(process.env.EMAIL_SEND_DELAY_SECONDS || '30', 10),
+        cooldownHours: 24,
+        emailsSentToday: 0,
+        isCooldownActive: false,
+        currentSendingStatus: 'idle',
+      };
+
+      // Attempt to load saved preferences / email from database
+      try {
+        const { data: userToken } = await supabase
+          .from('user_tokens')
+          .select('*')
+          .eq('user_id', userId)
+          .single();
+
+        if (userToken) {
+          if (userToken.user_email) {
+            config.gmailEmail = userToken.user_email;
+          }
+        }
+      } catch (err: any) {
+        logger.warn(`Could not load user_tokens for tracker ${userId}: ${err.message}`);
+      }
+
+      this.trackerMap.set(userId, config);
+    }
+
+    // Evaluate cooldown expiry if active
+    this.evaluateCooldown(config);
+    return config;
+  }
+
+  /**
+   * Updates configurable settings (delay, daily limit) for a user
+   */
+  public updateSettings(
+    userId: string,
+    updates: { dailyLimit?: number | undefined; sendDelaySeconds?: number | undefined; cooldownHours?: number | undefined }
+  ): AccountSendingConfig {
+    const config = this.trackerMap.get(userId) || {
+      userId,
+      dailyLimit: 5,
+      sendDelaySeconds: 30,
+      cooldownHours: 24,
+      emailsSentToday: 0,
+      isCooldownActive: false,
+      currentSendingStatus: 'idle',
+    };
+
+    if (typeof updates.dailyLimit === 'number' && updates.dailyLimit > 0) {
+      config.dailyLimit = updates.dailyLimit;
+    }
+    if (typeof updates.sendDelaySeconds === 'number' && updates.sendDelaySeconds >= 1) {
+      config.sendDelaySeconds = updates.sendDelaySeconds;
+    }
+    if (typeof updates.cooldownHours === 'number' && updates.cooldownHours > 0) {
+      config.cooldownHours = updates.cooldownHours;
+    }
+
+    this.evaluateCooldown(config);
+    this.trackerMap.set(userId, config);
+    this.broadcastUpdate(userId, config);
+    return config;
+  }
+
+  /**
+   * Checks if an account is allowed to send an email right now
+   */
+  public canSend(config: AccountSendingConfig): { allowed: boolean; reason?: string } {
+    this.evaluateCooldown(config);
+
+    if (config.isCooldownActive) {
+      return {
+        allowed: false,
+        reason: `Account is in a 24-hour safety cooldown. Next available sending time: ${config.nextAvailableTime || 'Tomorrow'}.`,
+      };
+    }
+
+    if (config.emailsSentToday >= config.dailyLimit) {
+      this.triggerCooldown(config);
+      return {
+        allowed: false,
+        reason: `Account reached daily sending limit of ${config.dailyLimit} emails. 24-hour safety cooldown started.`,
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  /**
+   * Records a successful email send for an account
+   */
+  public recordSend(config: AccountSendingConfig): { reachedLimit: boolean } {
+    config.emailsSentToday++;
+    config.lastSentTime = new Date().toISOString();
+    logger.info(`[AccountTracker] User ${config.userId} sent email (${config.emailsSentToday}/${config.dailyLimit})`);
+
+    let reachedLimit = false;
+    if (config.emailsSentToday >= config.dailyLimit) {
+      this.triggerCooldown(config);
+      reachedLimit = true;
+    } else {
+      config.currentSendingStatus = 'sending';
+    }
+
+    this.broadcastUpdate(config.userId, config);
+    return { reachedLimit };
+  }
+
+  /**
+   * Triggers the 24-hour cooldown
+   */
+  public triggerCooldown(config: AccountSendingConfig) {
+    const now = new Date();
+    const cooldownEnd = new Date(now.getTime() + config.cooldownHours * 60 * 60 * 1000);
+
+    config.isCooldownActive = true;
+    config.cooldownStartTime = now.toISOString();
+    config.nextAvailableTime = cooldownEnd.toISOString();
+    config.currentSendingStatus = 'daily_limit_reached';
+
+    logger.warn(
+      `[AccountTracker] 24-hour cooldown initiated for ${config.userId}. Next available: ${config.nextAvailableTime}`
+    );
+
+    this.broadcastUpdate(config.userId, config);
+  }
+
+  /**
+   * Evaluates if active cooldown has expired
+   */
+  private evaluateCooldown(config: AccountSendingConfig) {
+    if (config.isCooldownActive && config.nextAvailableTime) {
+      const now = Date.now();
+      const expiry = new Date(config.nextAvailableTime).getTime();
+
+      if (now >= expiry) {
+        logger.info(`[AccountTracker] 24-hour cooldown expired for ${config.userId}. Resetting daily counter.`);
+        config.isCooldownActive = false;
+        config.emailsSentToday = 0;
+        config.cooldownStartTime = undefined;
+        config.nextAvailableTime = undefined;
+        config.currentSendingStatus = 'idle';
+        this.broadcastUpdate(config.userId, config);
+      }
+    }
+  }
+
+  /**
+   * Updates sending status
+   */
+  public setStatus(config: AccountSendingConfig, status: AccountSendingConfig['currentSendingStatus']) {
+    config.currentSendingStatus = status;
+    this.broadcastUpdate(config.userId, config);
+  }
+
+  /**
+   * Broadcasts account sending status to user
+   */
+  private broadcastUpdate(userId: string, config: AccountSendingConfig) {
+    io.to(userId).emit('account:sending_config_updated', {
+      gmailAccount: config.gmailEmail || 'Authenticated Gmail Account',
+      emailsSentToday: config.emailsSentToday,
+      dailyLimit: config.dailyLimit,
+      remainingDailyLimit: Math.max(0, config.dailyLimit - config.emailsSentToday),
+      sendDelaySeconds: config.sendDelaySeconds,
+      cooldownStatus: config.isCooldownActive ? 'Active' : 'Inactive',
+      cooldownStartTime: config.cooldownStartTime,
+      nextAvailableTime: config.nextAvailableTime || 'Available Now',
+      isCooldownActive: config.isCooldownActive,
+      currentSendingStatus: config.currentSendingStatus,
+    });
+  }
+}
+
+export const accountSendingTracker = new AccountSendingTracker();

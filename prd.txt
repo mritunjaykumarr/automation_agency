@@ -1,0 +1,191 @@
+
+AI Automation Agency – Product Requirements Document (PRD)
+AI MODEL WILL BE GROQ - 
+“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”
+THIS IS THE API 
+Project Overview
+Build a fully automated AI-powered lead generation and outreach platform that enables users to authenticate with Google, automatically discover business leads, generate personalized emails using AI, send bulk outreach campaigns, manage follow-ups, and schedule meetings—all from a centralized dashboard.
+The entire workflow should require minimal human intervention, with users able to monitor every stage through their dashboard.
+Phase 1 – User Authentication
+Objective
+Allow users to securely access the platform using their Google account.
+Requirements
+Google OAuth Sign-In
+Secure authentication
+Store user profile information
+Connect the user's Gmail account
+Connect Google Sheets access
+Request all required Google API permissions during authentication
+Phase 2 – Dashboard (Initial Version)
+After successful login, the dashboard should remain simple.
+Only two primary actions should be visible:
+1. Start Getting Leads
+This button starts the complete automation workflow.
+2. Monitoring Dashboard
+This section allows users to monitor every automation process in real time.
+No additional actions are required in this phase. Future features will be added later.
+Phase 3 – Automated Lead Scraping Engine
+Once the user clicks "Start Getting Leads", the backend automation begins.
+The process should run entirely in the background without further user interaction.
+Workflow
+Keyword Processing
+Load predefined keyword list
+Support at least 200 keywords simultaneously
+Execute keyword searches automatically
+Process searches in parallel where possible
+Google Search Automation
+For every keyword:
+Perform Google search
+Visit search result websites
+Crawl relevant pages
+Identify business contact information
+Extract Required Data
+The scraper should collect:
+Business Name
+Website URL
+Contact Email
+Contact Page
+Company Name (if available)
+Priority should always be given to extracting valid business email addresses.
+The scraping process should be fully automated and capable of handling large batches efficiently.
+Phase 4 – Data Storage
+After scraping completes, all collected data should automatically be stored in the authenticated user's Google Sheets.
+Google Sheets Requirements
+Each execution should generate a new sheet.
+Example naming convention:
+2026-07-10
+2026-07-11
+2026-07-12
+Each row should contain:
+Company Name
+Website
+Email Address
+Search Keyword
+Status
+Date Collected
+This sheet becomes the primary source for the outreach workflow.
+Phase 5 – AI-Powered Personalized Outreach
+Once lead collection is complete, the AI automation engine begins processing the collected businesses.
+For each website:
+Step 1 – Website Analysis
+The AI should:
+Visit the company's website
+Understand what the business does
+Identify potential opportunities
+Analyze services, products, industry, and pain points
+Step 2 – Personalized Email Generation
+Using the website analysis, the AI should generate a unique email for each business.
+Requirements:
+Human-like writing style
+Personalized introduction
+Reference the company's business
+Explain how our agency can help
+Natural tone
+Avoid generic templates
+High deliverability
+Spam-safe formatting
+Every email should be unique and context-aware.
+Step 3 – Bulk Email Automation
+Using n8n, automatically send personalized emails through the authenticated user's Gmail account.
+The workflow should support:
+Bulk sending
+Queue management
+Retry failed emails
+Delivery tracking
+Sending limits
+Error handling
+Phase 6 – AI Conversation Management
+Once emails are sent, the AI should continuously monitor incoming replies.
+If a Prospect Replies
+The AI should:
+Read the email
+Understand the conversation
+Generate contextual replies
+Continue the conversation naturally
+Answer common questions
+Build trust
+Qualify the lead
+The interaction should feel as if a human sales representative is responding.
+Meeting Scheduling
+When the prospect expresses interest in a meeting:
+The AI should:
+Detect scheduling intent
+Offer available meeting slots
+Automatically book the meeting through the integrated Calendly account
+Send confirmation emails
+Update meeting status
+Once the meeting is scheduled, the human sales team takes over to close the deal.
+Follow-Up Automation
+If no response is received:
+The AI should automatically:
+Schedule follow-up emails
+Send multiple follow-ups at configurable intervals
+Stop follow-ups once the prospect replies
+Track all follow-up history
+Monitoring Dashboard
+Users should be able to monitor every stage of the automation from a centralized dashboard.
+Dashboard Metrics
+Authentication
+Google Connected
+Gmail Connected
+Google Sheets Connected
+Scraping
+Total Keywords Processed
+Keywords Remaining
+Websites Crawled
+Emails Extracted
+Success Rate
+Failed Searches
+Lead Collection
+Total Leads
+Valid Emails
+Invalid Emails
+Duplicate Emails
+AI Processing
+Websites Analyzed
+AI Emails Generated
+Pending AI Processing
+Email Campaign
+Emails Sent
+Delivered
+Opened
+Clicked
+Bounced
+Failed
+AI Conversations
+Replies Received
+AI Replies Sent
+Active Conversations
+Qualified Leads
+Meetings
+Meetings Scheduled
+Calendly Bookings
+Deals Ready for Human Sales
+Overall Progress
+Display the complete automation pipeline using live progress indicators:
+Authentication → Scraping → Lead Storage → AI Website Analysis → AI Email Generation → Bulk Email Sending → Reply Handling → Follow-Up Automation → Meeting Scheduling → Human Sales Handoff
+Every stage should update in real time so users always know what has been completed, what is currently running, and what is pending.
+Technology Stack
+Frontend: Next.js / React
+Backend: Node.js
+Authentication: Google OAuth
+Email: Gmail API
+Spreadsheet Storage: Google Sheets API
+Automation: n8n
+AI: groq
+Web Scraping: Playwright or Puppeteer with rotating proxies and concurrency management
+Database: supabse
+Scheduling: Calendly API
+Monitoring: Real-time dashboard using WebSockets or Server-Sent Events
+End Goal
+Create a fully autonomous AI-powered sales agency capable of:
+Finding business leads automatically
+Extracting verified contact information
+Analyzing company websites
+Writing highly personalized outreach emails
+Sending bulk campaigns
+Managing email conversations with AI
+Following up automatically
+Scheduling meetings through Calendly
+Allowing users to monitor the complete workflow from a single dashboard with minimal manual effort.
+

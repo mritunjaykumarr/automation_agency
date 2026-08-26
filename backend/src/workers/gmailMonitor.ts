@@ -1,0 +1,234 @@
+import { google } from 'googleapis';
+import { getAuthenticatedClient } from '../services/googleAuth';
+import { supabase } from '../services/supabase';
+import { io } from '../index';
+import { generateAIResponse } from '../services/aiEngine';
+import { CalendlyService } from '../services/calendlyService';
+import { getCampaignSheets, getSheetLeads, updateSheetRowColumns } from '../services/googleSheetsService';
+import { logger } from '../utils/logger';
+import { deliveryQueue } from '../services/deliveryQueue';
+import { pipelineOrchestrator } from '../services/pipelineOrchestrator';
+
+export class GmailMonitor {
+  private static isRunning = false;
+
+  public static async startMonitoring() {
+    if (this.isRunning) return;
+    this.isRunning = true;
+
+    logger.info('[GmailMonitor] Started Gmail reply monitor background worker (polling every 30s)...');
+
+    // Poll every 30 seconds
+    setInterval(async () => {
+      try {
+        await this.checkAllUsers();
+      } catch (err: any) {
+        logger.error('[GmailMonitor] Error in polling cycle:', err.message);
+      }
+    }, 30000);
+  }
+
+  private static async checkAllUsers() {
+    const { data: users, error } = await supabase
+      .from('user_tokens')
+      .select('user_id')
+      .not('google_access_token', 'is', null);
+
+    if (error || !users) return;
+
+    for (const u of users) {
+      await this.checkRepliesForUser(u.user_id);
+    }
+  }
+
+  /**
+   * Checks unread inbox messages for replies and mailer-daemon bounce/limit alerts for a specific user
+   */
+  public static async checkRepliesForUser(userId: string) {
+    try {
+      const auth = await getAuthenticatedClient(userId);
+      const gmail = google.gmail({ version: 'v1', auth });
+
+      const res = await gmail.users.messages.list({
+        userId: 'me',
+        q: 'is:unread',
+        maxResults: 15,
+      });
+
+      const messages = res.data.messages;
+      if (!messages || messages.length === 0) return;
+
+      // Load user's campaign sheets to match leads
+      const campaigns = await getCampaignSheets(userId);
+
+      for (const msg of messages) {
+        const msgId = msg.id!;
+
+        const details = await gmail.users.messages.get({
+          userId: 'me',
+          id: msgId,
+          format: 'full',
+        });
+
+        // Mark as read so we don't process repeatedly
+        await gmail.users.messages.modify({
+          userId: 'me',
+          id: msgId,
+          requestBody: { removeLabelIds: ['UNREAD'] },
+        });
+
+        const headers = details.data.payload?.headers || [];
+        const subjectHeader = headers.find((h) => h.name?.toLowerCase() === 'subject')?.value || '';
+        const fromHeader = headers.find((h) => h.name?.toLowerCase() === 'from')?.value || '';
+        const snippet = details.data.snippet || '';
+
+        const emailMatch = fromHeader.match(/<([^>]+)>/);
+        const extracted = emailMatch && emailMatch[1] ? emailMatch[1] : fromHeader;
+        const fromEmail = (extracted || '').toLowerCase().trim();
+
+        // 1. Check for Mail Delivery Subsystem / Sending Limit Alert
+        const isLimitBounce =
+          fromEmail.includes('mailer-daemon') ||
+          fromEmail.includes('googlemail.com') ||
+          subjectHeader.toLowerCase().includes('delivery status notification') ||
+          snippet.toLowerCase().includes('reached a limit for sending mail') ||
+          snippet.toLowerCase().includes('daily sending limit');
+
+        if (isLimitBounce) {
+          logger.warn(`[GmailMonitor] Detected Gmail sending limit bounce email for user ${userId}: "${snippet}"`);
+          for (const campaign of campaigns) {
+            deliveryQueue.pauseCampaign(campaign.id, userId);
+            pipelineOrchestrator.onEmailSendingLimitHit(
+              userId,
+              campaign.id,
+              'Gmail has temporarily restricted sending for this account (bounce notification received).',
+              campaign.emails_sent,
+              campaign.emails_remaining
+            );
+          }
+          continue;
+        }
+
+        // 2. Match with campaign lead rows from Google Sheets
+        for (const campaign of campaigns) {
+          const leads = await getSheetLeads(userId, campaign.id);
+          const matchedLead = leads.find(
+            (l) => l.email && l.email.toLowerCase().trim() === fromEmail
+          );
+
+          if (matchedLead) {
+            logger.info(`[GmailMonitor] Lead reply detected from ${fromEmail} (Row ${matchedLead.sheet_row_index}) in campaign ${campaign.id}`);
+            const now = new Date().toISOString();
+
+            // Update Sheet row: Reply Status = Reply Received, Reply Time = now, AI Reply Status = Processing
+            await updateSheetRowColumns(userId, campaign.id, matchedLead.sheet_row_index, [
+              { range: 'X', values: [['Reply Received']] }, // Reply Status
+              { range: 'Y', values: [[now]] },              // Reply Time
+              { range: 'Z', values: [['Processing']] },      // AI Reply Status
+              { range: 'AI', values: [[now]] },             // Last Updated
+            ]);
+
+            io.to(userId).emit('lead:replied', {
+              campaignId: campaign.id,
+              leadId: matchedLead.id,
+              email: fromEmail,
+              snippet,
+            });
+
+            // Analyze Meeting Intent via AI
+            const aiResponse = await generateAIResponse(
+              `The prospect (${fromEmail}) replied to our outreach email. Here is their reply: "${snippet}". 
+If they express interest in a call, meeting, demo, or discussing further, output exactly "INTENT: MEETING" on the first line, followed by a proposed polite reply. 
+If they explicitly decline or say remove/unsubscribe, output "INTENT: REJECTED". 
+Otherwise, generate a helpful consultative reply answering their query.`
+            );
+
+            if (aiResponse.includes('INTENT: MEETING')) {
+              logger.info(`[GmailMonitor] Meeting intent detected for ${fromEmail}! Fetching Calendly link...`);
+              try {
+                const currentUser = await CalendlyService.getCurrentUser();
+                const eventTypes = await CalendlyService.getEventTypes(currentUser.uri);
+                if (eventTypes.length > 0) {
+                  const bookingUrl = await CalendlyService.createSingleUseSchedulingLink(eventTypes[0].uri);
+                  const now2 = new Date().toISOString();
+
+                  await updateSheetRowColumns(userId, campaign.id, matchedLead.sheet_row_index, [
+                    { range: 'AE', values: [['Calendly Booked']] }, // Meeting Status
+                    { range: 'AF', values: [[bookingUrl]] },         // Calendly Booking
+                    { range: 'Z', values: [['Meeting Booked']] },    // AI Reply Status
+                    { range: 'AI', values: [[now2]] },               // Last Updated
+                  ]);
+
+                  io.to(userId).emit('lead:meeting_booked', {
+                    campaignId: campaign.id,
+                    leadId: matchedLead.id,
+                    email: fromEmail,
+                    link: bookingUrl,
+                  });
+                }
+              } catch (calendlyError: any) {
+                logger.warn(`[GmailMonitor] Calendly link generation error: ${calendlyError.message}`);
+              }
+            } else if (aiResponse.includes('INTENT: REJECTED')) {
+              await updateSheetRowColumns(userId, campaign.id, matchedLead.sheet_row_index, [
+                { range: 'Z', values: [['Not Interested']] },
+                { range: 'AI', values: [[now]] },
+              ]);
+            } else {
+              await updateSheetRowColumns(userId, campaign.id, matchedLead.sheet_row_index, [
+                { range: 'Z', values: [['Replied']] },
+                { range: 'AI', values: [[now]] },
+              ]);
+            }
+          }
+        }
+      }
+    } catch (err: any) {
+      logger.error(`[GmailMonitor] Error checking replies for user ${userId}:`, err.message);
+    }
+  }
+
+  /**
+   * Check and schedule follow-ups for leads in a campaign whose email was sent > N days ago without reply
+   */
+  public static async processFollowupsForCampaign(campaignId: string, userId: string) {
+    try {
+      const leads = await getSheetLeads(userId, campaignId);
+      const now = new Date();
+      const eligibleForFollowup = leads.filter((l) => {
+        if (l.email_status !== 'Sent' || l.reply_status === 'Reply Received') return false;
+        if (!l.sent_time) return false;
+        const sentDate = new Date(l.sent_time);
+        const daysSinceSent = (now.getTime() - sentDate.getTime()) / (1000 * 60 * 60 * 24);
+        return daysSinceSent >= 2 && (l.follow_up_count || 0) < 3; // Follow-up after 2 days, max 3
+      });
+
+      logger.info(`[GmailMonitor] Found ${eligibleForFollowup.length} leads eligible for follow-up in campaign ${campaignId}`);
+
+      for (const lead of eligibleForFollowup) {
+        const count = (lead.follow_up_count || 0) + 1;
+        const nowDate = new Date().toISOString();
+
+        await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [
+          { range: 'AB', values: [['Scheduled']] }, // Follow-up Status
+          { range: 'AC', values: [[count]] },       // Follow-up Count
+          { range: 'AD', values: [[nowDate]] },     // Last Follow-up Date
+          { range: 'AI', values: [[nowDate]] },     // Last Updated
+        ]);
+      }
+
+      io.to(userId).emit('campaign:progress', {
+        campaignId,
+        stage: 'Follow-ups',
+        status: 'Completed',
+        total: eligibleForFollowup.length,
+        completed: eligibleForFollowup.length,
+      });
+
+      return { count: eligibleForFollowup.length };
+    } catch (err: any) {
+      logger.error(`[GmailMonitor] Error processing followups for campaign ${campaignId}:`, err.message);
+      throw err;
+    }
+  }
+}

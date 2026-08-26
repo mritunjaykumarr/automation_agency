@@ -1,0 +1,272 @@
+import { io } from '../index';
+import { logger } from '../utils/logger';
+import { runAIAnalysisForCampaign, runEmailGenerationForCampaign, stopAIStage } from '../workers/aiWorker';
+import { deliveryQueue } from './deliveryQueue';
+import { getSheetLeads, invalidateSheetCache } from './googleSheetsService';
+
+export type AutomationMode = 'automatic' | 'manual';
+
+export interface StageState {
+  campaignId: string;
+  stage: string;
+  status: 'idle' | 'running' | 'paused' | 'stopped' | 'completed' | 'failed' | 'blocked_limit';
+  total: number;
+  completed: number;
+  failed: number;
+  blocked: number;
+  reason?: string | undefined;
+  updatedAt: string;
+}
+
+class PipelineOrchestrator {
+  // Global user mode preference (default: 'automatic')
+  private userModes = new Map<string, AutomationMode>();
+  // Campaign-specific mode override
+  private campaignModes = new Map<string, AutomationMode>();
+  // Active stage states
+  private stageStates = new Map<string, StageState>();
+
+  /**
+   * Sets automation mode for a user
+   */
+  public setUserMode(userId: string, mode: AutomationMode) {
+    this.userModes.set(userId, mode);
+    logger.info(`[PipelineOrchestrator] User ${userId} automation mode set to: ${mode}`);
+    io.to(userId).emit('automation:mode_updated', { userId, mode });
+  }
+
+  /**
+   * Gets automation mode for a user (default: 'automatic')
+   */
+  public getUserMode(userId: string): AutomationMode {
+    return this.userModes.get(userId) || 'automatic';
+  }
+
+  /**
+   * Sets automation mode for a specific campaign
+   */
+  public setCampaignMode(campaignId: string, mode: AutomationMode, userId?: string) {
+    this.campaignModes.set(campaignId, mode);
+    logger.info(`[PipelineOrchestrator] Campaign ${campaignId} automation mode set to: ${mode}`);
+    if (userId) {
+      io.to(userId).emit('campaign:mode_updated', { campaignId, mode });
+    }
+  }
+
+  /**
+   * Gets automation mode for a specific campaign (falls back to user mode or 'automatic')
+   */
+  public getCampaignMode(campaignId: string, userId?: string): AutomationMode {
+    if (this.campaignModes.has(campaignId)) {
+      return this.campaignModes.get(campaignId)!;
+    }
+    if (userId && this.userModes.has(userId)) {
+      return this.userModes.get(userId)!;
+    }
+    return 'automatic';
+  }
+
+  /**
+   * Get current stage state for a campaign
+   */
+  public getStageState(campaignId: string): StageState | undefined {
+    return this.stageStates.get(campaignId);
+  }
+
+  /**
+   * Updates and broadcasts a stage progress update
+   */
+  public updateStageState(
+    userId: string,
+    campaignId: string,
+    stage: string,
+    status: StageState['status'],
+    total: number,
+    completed: number,
+    failed = 0,
+    blocked = 0,
+    reason?: string
+  ) {
+    const state: StageState = {
+      campaignId,
+      stage,
+      status,
+      total,
+      completed,
+      failed,
+      blocked,
+      reason,
+      updatedAt: new Date().toISOString(),
+    };
+    this.stageStates.set(campaignId, state);
+    io.to(userId).emit('campaign:progress', state);
+  }
+
+  // ==========================================
+  // STAGE COMPLETION HANDLERS & AUTO-CHAINING
+  // ==========================================
+
+  /**
+   * Called when scraping finishes for a campaign
+   */
+  public async onScrapingCompleted(userId: string, campaignId: string, spreadsheetId?: string) {
+    const targetCampaignId = spreadsheetId || campaignId;
+    logger.info(`[PipelineOrchestrator] Scraping completed for campaign ${targetCampaignId}.`);
+
+    const mode = this.getCampaignMode(targetCampaignId, userId);
+    this.updateStageState(userId, targetCampaignId, 'Scraping', 'completed', 0, 0);
+
+    if (mode === 'automatic') {
+      logger.info(`[PipelineOrchestrator] Automatic mode: triggering AI Analysis for ${targetCampaignId}`);
+      setTimeout(() => {
+        runAIAnalysisForCampaign(targetCampaignId, userId);
+      }, 1000);
+    } else {
+      logger.info(`[PipelineOrchestrator] Manual mode: Scraping completed. Awaiting user action for AI Analysis.`);
+      io.to(userId).emit('campaign:manual_prompt', {
+        campaignId: targetCampaignId,
+        currentStage: 'Scraping',
+        nextStage: 'AI Analysis',
+        message: 'Scraping Completed. Click [Run AI Analysis] to proceed.',
+      });
+    }
+  }
+
+  /**
+   * Called when AI Analysis completes for a campaign
+   */
+  public async onAIAnalysisCompleted(userId: string, campaignId: string) {
+    logger.info(`[PipelineOrchestrator] AI Analysis completed for campaign ${campaignId}.`);
+
+    const mode = this.getCampaignMode(campaignId, userId);
+    this.updateStageState(userId, campaignId, 'AI Analysis', 'completed', 0, 0);
+
+    if (mode === 'automatic') {
+      logger.info(`[PipelineOrchestrator] Automatic mode: triggering Email Generation for ${campaignId}`);
+      setTimeout(() => {
+        runEmailGenerationForCampaign(campaignId, userId);
+      }, 1000);
+    } else {
+      logger.info(`[PipelineOrchestrator] Manual mode: AI Analysis completed. Awaiting user action for Email Generation.`);
+      io.to(userId).emit('campaign:manual_prompt', {
+        campaignId,
+        currentStage: 'AI Analysis',
+        nextStage: 'Email Generation',
+        message: 'AI Analysis Completed. Click [Generate Emails] to proceed.',
+      });
+    }
+  }
+
+  /**
+   * Called when Email Generation completes for a campaign
+   */
+  public async onEmailGenerationCompleted(userId: string, campaignId: string) {
+    logger.info(`[PipelineOrchestrator] Email Generation completed for campaign ${campaignId}.`);
+
+    const mode = this.getCampaignMode(campaignId, userId);
+    this.updateStageState(userId, campaignId, 'Email Generation', 'completed', 0, 0);
+
+    if (mode === 'automatic') {
+      logger.info(`[PipelineOrchestrator] Automatic mode: triggering Email Campaign for ${campaignId}`);
+      setTimeout(() => {
+        deliveryQueue.startCampaignDelivery(campaignId, userId);
+      }, 1000);
+    } else {
+      logger.info(`[PipelineOrchestrator] Manual mode: Emails Ready. Awaiting user action for Email Campaign.`);
+      io.to(userId).emit('campaign:manual_prompt', {
+        campaignId,
+        currentStage: 'Email Generation',
+        nextStage: 'Email Campaign',
+        message: 'Emails Ready. Click [Run Email Campaign] to start sending.',
+      });
+    }
+  }
+
+  /**
+   * Called when Email Campaign is paused or hit Gmail sending limits
+   */
+  public onEmailSendingLimitHit(userId: string, campaignId: string, reason: string, sent: number, remaining: number) {
+    logger.warn(`[PipelineOrchestrator] Email sending paused for ${campaignId}: ${reason}`);
+    this.updateStageState(userId, campaignId, 'Email Campaign', 'blocked_limit', sent + remaining, sent, 0, remaining, reason);
+    io.to(userId).emit('email:limit_reached', {
+      campaignId,
+      status: 'Paused',
+      reason,
+      sent,
+      remaining,
+      message: 'Gmail sending limit reached. Sending paused to protect your account.',
+    });
+  }
+
+  // ==========================================
+  // STAGE PAUSE / STOP / RESUME CONTROLS
+  // ==========================================
+
+  /**
+   * Pauses an actively running stage
+   */
+  public async pauseStage(campaignId: string, stage: string, userId: string): Promise<{ success: boolean; message: string }> {
+    logger.info(`[PipelineOrchestrator] Pausing stage ${stage} for campaign ${campaignId}`);
+
+    if (stage === 'AI Analysis' || stage === 'Email Generation') {
+      stopAIStage(campaignId, true); // true = paused
+      this.updateStageState(userId, campaignId, stage, 'paused', 0, 0);
+      return { success: true, message: `${stage} paused successfully.` };
+    }
+
+    if (stage === 'Email Campaign') {
+      deliveryQueue.pauseCampaign(campaignId, userId);
+      this.updateStageState(userId, campaignId, stage, 'paused', 0, 0);
+      return { success: true, message: 'Email Campaign paused successfully.' };
+    }
+
+    return { success: false, message: `Stage ${stage} does not support pause.` };
+  }
+
+  /**
+   * Stops an actively running stage completely (PRESERVES completed records, NEVER triggers next stage)
+   */
+  public async stopStage(campaignId: string, stage: string, userId: string): Promise<{ success: boolean; message: string }> {
+    logger.info(`[PipelineOrchestrator] Stopping stage ${stage} for campaign ${campaignId}`);
+
+    if (stage === 'AI Analysis' || stage === 'Email Generation') {
+      stopAIStage(campaignId, false); // false = stopped completely
+      this.updateStageState(userId, campaignId, stage, 'stopped', 0, 0);
+      return { success: true, message: `${stage} stopped successfully.` };
+    }
+
+    if (stage === 'Email Campaign') {
+      deliveryQueue.stopCampaign(campaignId, userId);
+      this.updateStageState(userId, campaignId, stage, 'stopped', 0, 0);
+      return { success: true, message: 'Email Campaign stopped successfully.' };
+    }
+
+    return { success: false, message: `Stage ${stage} does not support stop.` };
+  }
+
+  /**
+   * Resumes a paused/stopped stage, processing ONLY uncompleted/pending records
+   */
+  public async resumeStage(campaignId: string, stage: string, userId: string): Promise<{ success: boolean; message: string }> {
+    logger.info(`[PipelineOrchestrator] Resuming stage ${stage} for campaign ${campaignId}`);
+
+    if (stage === 'AI Analysis') {
+      runAIAnalysisForCampaign(campaignId, userId);
+      return { success: true, message: 'AI Analysis resumed for pending leads.' };
+    }
+
+    if (stage === 'Email Generation') {
+      runEmailGenerationForCampaign(campaignId, userId);
+      return { success: true, message: 'Email Generation resumed for pending leads.' };
+    }
+
+    if (stage === 'Email Campaign') {
+      deliveryQueue.startCampaignDelivery(campaignId, userId);
+      return { success: true, message: 'Email Campaign resumed for pending leads.' };
+    }
+
+    return { success: false, message: `Unknown stage ${stage} to resume.` };
+  }
+}
+
+export const pipelineOrchestrator = new PipelineOrchestrator();

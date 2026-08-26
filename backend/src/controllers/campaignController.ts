@@ -1,0 +1,274 @@
+import { Request, Response } from 'express';
+import { runAIAnalysisForCampaign, runEmailGenerationForCampaign } from '../workers/aiWorker';
+import { getCampaignSheets, getSheetLeads } from '../services/googleSheetsService';
+import { deliveryQueue } from '../services/deliveryQueue';
+import { pipelineOrchestrator, AutomationMode } from '../services/pipelineOrchestrator';
+import { GmailMonitor } from '../workers/gmailMonitor';
+import { logger } from '../utils/logger';
+
+export const getCampaigns = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    const campaigns = await getCampaignSheets(userId);
+    // Attach automation mode and active stage state
+    const enriched = campaigns.map((c) => ({
+      ...c,
+      automation_mode: pipelineOrchestrator.getCampaignMode(c.id, userId),
+      active_stage_state: pipelineOrchestrator.getStageState(c.id),
+    }));
+    res.json(enriched);
+  } catch (error: any) {
+    logger.error('Error in getCampaigns:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const getCampaignById = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    const campaigns = await getCampaignSheets(userId);
+    const campaign = campaigns.find((c) => c.id === id);
+    if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
+
+    res.json({
+      ...campaign,
+      automation_mode: pipelineOrchestrator.getCampaignMode(campaign.id, userId),
+      active_stage_state: pipelineOrchestrator.getStageState(campaign.id),
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const getCampaignLeads = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  const page = parseInt(req.query.page as string, 10) || 1;
+  const limit = parseInt(req.query.limit as string, 10) || 50;
+  const search = req.query.search as string;
+
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    let leads: any[] = [];
+    try {
+      leads = await getSheetLeads(userId, id);
+    } catch (sheetErr: any) {
+      logger.warn(`Transient error reading leads for sheet ${id}: ${sheetErr.message}`);
+      return res.json({
+        leads: [],
+        total: 0,
+        page,
+        limit,
+        totalPages: 1,
+      });
+    }
+
+    if (search) {
+      const q = search.toLowerCase();
+      leads = leads.filter(
+        (l) =>
+          (l.company_name && l.company_name.toLowerCase().includes(q)) ||
+          (l.business_name && l.business_name.toLowerCase().includes(q)) ||
+          (l.email && l.email.toLowerCase().includes(q)) ||
+          (l.website && l.website.toLowerCase().includes(q))
+      );
+    }
+
+    const count = leads.length;
+    const offset = (page - 1) * limit;
+    const paginated = leads.slice(offset, offset + limit);
+
+    res.json({
+      leads: paginated,
+      total: count,
+      page,
+      limit,
+      totalPages: Math.ceil(count / limit) || 1,
+    });
+  } catch (error: any) {
+    logger.error('Error in getCampaignLeads:', error);
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const updateCampaignMode = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  const { automation_mode, is_global } = req.body;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  const mode: AutomationMode = automation_mode === 'manual' ? 'manual' : 'automatic';
+
+  if (is_global) {
+    pipelineOrchestrator.setUserMode(userId, mode);
+  }
+  if (id && id !== 'global') {
+    pipelineOrchestrator.setCampaignMode(id, mode, userId);
+  }
+
+  res.json({
+    message: `Automation mode updated to ${mode}`,
+    automation_mode: mode,
+  });
+};
+
+export const runAIAnalysis = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    runAIAnalysisForCampaign(id, userId);
+    res.json({ message: 'AI Analysis started for pending leads' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const generateEmails = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    runEmailGenerationForCampaign(id, userId);
+    res.json({ message: 'Email Generation started for pending leads' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const runEmailCampaign = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    deliveryQueue.startCampaignDelivery(id, userId);
+    res.json({ message: 'Email Campaign delivery started' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const checkReplies = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    await GmailMonitor.checkRepliesForUser(userId);
+    res.json({ message: 'Checked inbox for replies' });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const runFollowups = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    const result = await GmailMonitor.processFollowupsForCampaign(id, userId);
+    res.json({ message: `Scheduled follow-ups for ${result.count} leads` });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const pauseStage = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  const { stage } = req.body;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    const result = await pipelineOrchestrator.pauseStage(id, stage, userId);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const stopStage = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  const { stage } = req.body;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    const result = await pipelineOrchestrator.stopStage(id, stage, userId);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const resumeStage = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  const { stage } = req.body;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    const result = await pipelineOrchestrator.resumeStage(id, stage, userId);
+    res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const getSendingSettings = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    const { accountSendingTracker } = await import('../services/accountSendingTracker');
+    const config = await accountSendingTracker.getAccountConfig(userId);
+    res.json({
+      gmailAccount: config.gmailEmail || 'Authenticated Gmail Account',
+      emailsSentToday: config.emailsSentToday,
+      dailyLimit: config.dailyLimit,
+      remainingDailyLimit: Math.max(0, config.dailyLimit - config.emailsSentToday),
+      sendDelaySeconds: config.sendDelaySeconds,
+      cooldownStatus: config.isCooldownActive ? 'Active' : 'Inactive',
+      cooldownStartTime: config.cooldownStartTime || null,
+      nextAvailableTime: config.nextAvailableTime || 'Available Now',
+      isCooldownActive: config.isCooldownActive,
+      currentSendingStatus: config.currentSendingStatus,
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const updateSendingSettings = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const { dailyLimit, sendDelaySeconds, cooldownHours } = req.body;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    const { accountSendingTracker } = await import('../services/accountSendingTracker');
+    const updated = accountSendingTracker.updateSettings(userId, {
+      dailyLimit: typeof dailyLimit === 'number' ? dailyLimit : undefined,
+      sendDelaySeconds: typeof sendDelaySeconds === 'number' ? sendDelaySeconds : undefined,
+      cooldownHours: typeof cooldownHours === 'number' ? cooldownHours : undefined,
+    });
+    res.json({
+      message: 'Sending settings updated successfully',
+      config: {
+        dailyLimit: updated.dailyLimit,
+        sendDelaySeconds: updated.sendDelaySeconds,
+        cooldownHours: updated.cooldownHours,
+      },
+    });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
