@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { runAIAnalysisForCampaign, runEmailGenerationForCampaign } from '../workers/aiWorker';
-import { getCampaignSheets, getSheetLeads } from '../services/googleSheetsService';
+import { getCampaignSheets, getSheetLeads, invalidateSheetCache } from '../services/googleSheetsService';
 import { deliveryQueue } from '../services/deliveryQueue';
 import { pipelineOrchestrator, AutomationMode } from '../services/pipelineOrchestrator';
 import { GmailMonitor } from '../workers/gmailMonitor';
@@ -51,6 +51,7 @@ export const getCampaignLeads = async (req: Request, res: Response) => {
   const page = parseInt(req.query.page as string, 10) || 1;
   const limit = parseInt(req.query.limit as string, 10) || 50;
   const search = req.query.search as string;
+  const status = req.query.status as string;
 
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
@@ -66,8 +67,24 @@ export const getCampaignLeads = async (req: Request, res: Response) => {
         page,
         limit,
         totalPages: 1,
+        stats: { total: 0, replies: 0, sent: 0, blocked: 0 },
       });
     }
+
+    const allLeads = [...leads];
+    const stats = {
+      total: allLeads.length,
+      replies: allLeads.filter(
+        (l) =>
+          l.reply_status === 'Reply Received' ||
+          l.reply_status === 'Replied' ||
+          l.meeting_status === 'Calendly Booked' ||
+          l.meeting_status === 'Meeting Requested' ||
+          (l.conversation_status && l.conversation_status !== 'Pending' && l.conversation_status !== '')
+      ).length,
+      sent: allLeads.filter((l) => l.email_status === 'Sent').length,
+      blocked: allLeads.filter((l) => l.email_status !== 'Sent').length,
+    };
 
     if (search) {
       const q = search.toLowerCase();
@@ -76,8 +93,24 @@ export const getCampaignLeads = async (req: Request, res: Response) => {
           (l.company_name && l.company_name.toLowerCase().includes(q)) ||
           (l.business_name && l.business_name.toLowerCase().includes(q)) ||
           (l.email && l.email.toLowerCase().includes(q)) ||
-          (l.website && l.website.toLowerCase().includes(q))
+          (l.website && l.website.toLowerCase().includes(q)) ||
+          (l.conversation_status && l.conversation_status.toLowerCase().includes(q))
       );
+    }
+
+    if (status === 'replies') {
+      leads = leads.filter(
+        (l) =>
+          l.reply_status === 'Reply Received' ||
+          l.reply_status === 'Replied' ||
+          l.meeting_status === 'Calendly Booked' ||
+          l.meeting_status === 'Meeting Requested' ||
+          (l.conversation_status && l.conversation_status !== 'Pending' && l.conversation_status !== '')
+      );
+    } else if (status === 'sent') {
+      leads = leads.filter((l) => l.email_status === 'Sent');
+    } else if (status === 'blocked') {
+      leads = leads.filter((l) => l.email_status !== 'Sent');
     }
 
     const count = leads.length;
@@ -87,6 +120,7 @@ export const getCampaignLeads = async (req: Request, res: Response) => {
     res.json({
       leads: paginated,
       total: count,
+      stats,
       page,
       limit,
       totalPages: Math.ceil(count / limit) || 1,
@@ -159,11 +193,42 @@ export const runEmailCampaign = async (req: Request, res: Response) => {
 
 export const checkReplies = async (req: Request, res: Response) => {
   const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
     await GmailMonitor.checkRepliesForUser(userId);
-    res.json({ message: 'Checked inbox for replies' });
+    invalidateSheetCache(id);
+    const leads = await getSheetLeads(userId, id);
+    const repliedLeads = leads.filter(
+      (l) =>
+        l.reply_status === 'Reply Received' ||
+        l.reply_status === 'Replied' ||
+        l.meeting_status === 'Calendly Booked' ||
+        l.meeting_status === 'Meeting Requested' ||
+        (l.conversation_status && l.conversation_status !== 'Pending' && l.conversation_status !== '')
+    );
+    const bookedCount = leads.filter((l) => l.meeting_status === 'Calendly Booked').length;
+
+    res.json({
+      success: true,
+      message:
+        repliedLeads.length > 0
+          ? `Found ${repliedLeads.length} prospect replies (${bookedCount} booked meetings)!`
+          : 'Inbox checked. No new prospect replies detected yet.',
+      repliedCount: repliedLeads.length,
+      bookedCount,
+      repliedLeads: repliedLeads.map((l) => ({
+        id: l.id,
+        sheet_row_index: l.sheet_row_index,
+        company: l.company_name || l.business_name,
+        email: l.email,
+        replyStatus: l.reply_status,
+        meetingStatus: l.meeting_status,
+        calendlyBooking: l.calendly_booking,
+        snippet: l.conversation_status,
+      })),
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -213,12 +278,33 @@ export const stopStage = async (req: Request, res: Response) => {
 export const resumeStage = async (req: Request, res: Response) => {
   const userId = (req as any).user?.id as string;
   const id = (req.params.id || '') as string;
-  const { stage } = req.body;
+  const { stage, force, scheduleLater } = req.body;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    const result = await pipelineOrchestrator.resumeStage(id, stage, userId);
+    const result = await pipelineOrchestrator.resumeStage(id, stage, userId, { force, scheduleLater });
     res.json(result);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const resetCooldown = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    const { accountSendingTracker } = await import('../services/accountSendingTracker');
+    const updated = accountSendingTracker.resetCooldown(userId);
+    res.json({
+      success: true,
+      message: 'Daily sending limit and 24-hour cooldown reset successfully.',
+      config: {
+        emailsSentToday: updated.emailsSentToday,
+        dailyLimit: updated.dailyLimit,
+        isCooldownActive: updated.isCooldownActive,
+      },
+    });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }

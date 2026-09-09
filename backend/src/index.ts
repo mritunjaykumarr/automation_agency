@@ -19,8 +19,10 @@ const app = express();
 const server = http.createServer(app);
 
 // Start Background Workers
-GmailMonitor.startMonitoring();
-AIWorker.startWorker();
+if (process.env.NODE_ENV !== 'test') {
+  GmailMonitor.startMonitoring();
+  AIWorker.startWorker();
+}
 
 // Configure CORS
 app.use(
@@ -37,10 +39,14 @@ app.use(morgan('tiny', {
   stream: { write: (message) => logger.info(message.trim()) }
 }));
 
-// Rate limiting
+// Rate limiting: Configured high for development/testing so polling and rapid actions never get 429 blocked
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per `window` (here, per 15 minutes)
+  max: process.env.NODE_ENV === 'production' ? 2000 : 10000,
+  skip: (req) => {
+    const ip = req.ip || req.connection?.remoteAddress || '';
+    return ip === '127.0.0.1' || ip === '::1' || ip.includes('127.0.0.1');
+  },
   standardHeaders: true,
   legacyHeaders: false,
   message: 'Too many requests from this IP, please try again after 15 minutes'
@@ -81,11 +87,15 @@ app.get('/api/health', (req, res) => {
 
 // Routes
 import campaignRoutes from './routes/campaigns';
+import qaRoutes from './routes/qa';
+import testModeRoutes from './routes/testMode';
 
 app.use('/api/auth', authRoutes);
 app.use('/api/scraper', scraperRoutes);
 app.use('/api/track', trackingRoutes);
 app.use('/api/campaigns', campaignRoutes);
+app.use('/api/qa', qaRoutes);
+app.use('/api/test-mode', testModeRoutes);
 
 const PORT = process.env.PORT || 5000;
 if (process.env.NODE_ENV !== 'test' && !process.env.SKIP_SERVER_LISTEN) {

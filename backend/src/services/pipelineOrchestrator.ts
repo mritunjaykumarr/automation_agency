@@ -3,6 +3,7 @@ import { logger } from '../utils/logger';
 import { runAIAnalysisForCampaign, runEmailGenerationForCampaign, stopAIStage } from '../workers/aiWorker';
 import { deliveryQueue } from './deliveryQueue';
 import { getSheetLeads, invalidateSheetCache } from './googleSheetsService';
+import { accountSendingTracker } from './accountSendingTracker';
 
 export type AutomationMode = 'automatic' | 'manual';
 
@@ -247,7 +248,12 @@ class PipelineOrchestrator {
   /**
    * Resumes a paused/stopped stage, processing ONLY uncompleted/pending records
    */
-  public async resumeStage(campaignId: string, stage: string, userId: string): Promise<{ success: boolean; message: string }> {
+  public async resumeStage(
+    campaignId: string,
+    stage: string,
+    userId: string,
+    options?: { force?: boolean; scheduleLater?: boolean }
+  ): Promise<{ success: boolean; message: string }> {
     logger.info(`[PipelineOrchestrator] Resuming stage ${stage} for campaign ${campaignId}`);
 
     if (stage === 'AI Analysis') {
@@ -261,6 +267,37 @@ class PipelineOrchestrator {
     }
 
     if (stage === 'Email Campaign') {
+      if (options?.force) {
+        accountSendingTracker.resetCooldown(userId);
+        deliveryQueue.startCampaignDelivery(campaignId, userId);
+        return { success: true, message: 'Cooldown reset and Email Campaign resumed immediately.' };
+      }
+
+      const config = await accountSendingTracker.getAccountConfig(userId);
+      const check = accountSendingTracker.canSend(config);
+
+      if (!check.allowed) {
+        accountSendingTracker.scheduleAutoResume(campaignId, userId, () => {
+          deliveryQueue.startCampaignDelivery(campaignId, userId);
+        });
+        const resumeTimeStr = config.nextAvailableTime ? new Date(config.nextAvailableTime).toLocaleTimeString() : 'cooldown end';
+        this.updateStageState(
+          userId,
+          campaignId,
+          'Email Campaign',
+          'paused',
+          0,
+          0,
+          0,
+          0,
+          `Auto-resume scheduled for ${resumeTimeStr}`
+        );
+        return {
+          success: true,
+          message: `Campaign scheduled to auto-resume at ${config.nextAvailableTime || 'tomorrow'}.`,
+        };
+      }
+
       deliveryQueue.startCampaignDelivery(campaignId, userId);
       return { success: true, message: 'Email Campaign resumed for pending leads.' };
     }

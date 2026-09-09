@@ -8,6 +8,7 @@ import { getCampaignSheets, getSheetLeads, updateSheetRowColumns } from '../serv
 import { logger } from '../utils/logger';
 import { deliveryQueue } from '../services/deliveryQueue';
 import { pipelineOrchestrator } from '../services/pipelineOrchestrator';
+import { GmailProvider } from '../services/email/GmailProvider';
 
 export class GmailMonitor {
   private static isRunning = false;
@@ -125,6 +126,7 @@ export class GmailMonitor {
               { range: 'X', values: [['Reply Received']] }, // Reply Status
               { range: 'Y', values: [[now]] },              // Reply Time
               { range: 'Z', values: [['Processing']] },      // AI Reply Status
+              { range: 'AA', values: [[snippet]] },         // Conversation Status / Snippet
               { range: 'AI', values: [[now]] },             // Last Updated
             ]);
 
@@ -144,28 +146,76 @@ Otherwise, generate a helpful consultative reply answering their query.`
             );
 
             if (aiResponse.includes('INTENT: MEETING')) {
-              logger.info(`[GmailMonitor] Meeting intent detected for ${fromEmail}! Fetching Calendly link...`);
+              logger.info(`[GmailMonitor] Meeting intent detected for ${fromEmail}! Fetching Calendly link and sending reply...`);
               try {
                 const currentUser = await CalendlyService.getCurrentUser();
                 const eventTypes = await CalendlyService.getEventTypes(currentUser.uri);
-                if (eventTypes.length > 0) {
-                  const bookingUrl = await CalendlyService.createSingleUseSchedulingLink(eventTypes[0].uri);
-                  const now2 = new Date().toISOString();
+                let bookingUrl = 'https://calendly.com/mritunjaydevv/30min';
+                if (eventTypes.length > 0 && eventTypes[0]?.uri) {
+                  bookingUrl = await CalendlyService.createSingleUseSchedulingLink(eventTypes[0].uri);
+                }
 
-                  await updateSheetRowColumns(userId, campaign.id, matchedLead.sheet_row_index, [
-                    { range: 'AE', values: [['Calendly Booked']] }, // Meeting Status
-                    { range: 'AF', values: [[bookingUrl]] },         // Calendly Booking
-                    { range: 'Z', values: [['Meeting Booked']] },    // AI Reply Status
-                    { range: 'AI', values: [[now2]] },               // Last Updated
-                  ]);
+                // Send email back to prospect with the Calendly booking link
+                const replyHtml = `
+<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; line-height: 1.6; font-size: 15px;">
+  <p style="margin-bottom: 14px;">Hi,</p>
+  <p style="margin-bottom: 14px;">
+    Thank you for getting back to me! I would be delighted to walk you through the free 10-minute video audit and share recommendations for your website.
+  </p>
+  <p style="margin-bottom: 14px;">
+    Please choose a convenient time directly on my calendar below:
+  </p>
+  <div style="margin: 18px 0 22px;">
+    <a href="${bookingUrl}" style="display: inline-block; background-color: #4f46e5; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 14px; box-shadow: 0 2px 4px rgba(79, 70, 229, 0.2);">
+      📅 Schedule Your 10-Minute Call &rarr;
+    </a>
+  </div>
+  <p style="margin-bottom: 14px; font-size: 13px; color: #6b7280;">
+    Direct booking link: <a href="${bookingUrl}" style="color: #4f46e5;">${bookingUrl}</a>
+  </p>
+  <p style="margin-bottom: 14px;">
+    Feel free to review my recent case studies at <a href="https://mritify.online" style="color: #4f46e5; font-weight: 600;">mritify.online</a> before our call.
+  </p>
+  <div style="margin-top: 20px; padding-top: 14px; border-top: 1px solid #e5e7eb;">
+    <strong style="color: #111827; font-size: 15px;">Mrityy Dev</strong><br/>
+    <span style="color: #6b7280; font-size: 13px;">Founder & Lead Developer</span><br/>
+    <a href="https://mritify.online" style="color: #4f46e5; text-decoration: none; font-size: 13px; font-weight: 600;">mritify.online</a>
+  </div>
+</div>
+`.trim();
 
-                  io.to(userId).emit('lead:meeting_booked', {
+                try {
+                  const provider = new GmailProvider();
+                  await provider.sendEmail({
+                    userId,
+                    toEmail: fromEmail,
+                    subject: 'Re: Quick call regarding your website audit',
+                    htmlBody: replyHtml,
                     campaignId: campaign.id,
                     leadId: matchedLead.id,
-                    email: fromEmail,
-                    link: bookingUrl,
+                    rowIndex: matchedLead.sheet_row_index,
                   });
+                  logger.info(`[GmailMonitor] Sent meeting scheduling reply email to ${fromEmail}`);
+                } catch (sendErr: any) {
+                  logger.warn(`[GmailMonitor] Failed to send meeting reply email: ${sendErr.message}`);
                 }
+
+                const now2 = new Date().toISOString();
+
+                await updateSheetRowColumns(userId, campaign.id, matchedLead.sheet_row_index, [
+                  { range: 'AE', values: [['Meeting Requested']] }, // Meeting Status: link sent to client
+                  { range: 'AF', values: [[bookingUrl]] },         // Calendly Booking
+                  { range: 'Z', values: [['Meeting Link Sent']] },  // AI Reply Status
+                  { range: 'AI', values: [[now2]] },               // Last Updated
+                ]);
+
+                io.to(userId).emit('lead:meeting_link_sent', {
+                  campaignId: campaign.id,
+                  leadId: matchedLead.id,
+                  email: fromEmail,
+                  link: bookingUrl,
+                  status: 'Meeting Requested',
+                });
               } catch (calendlyError: any) {
                 logger.warn(`[GmailMonitor] Calendly link generation error: ${calendlyError.message}`);
               }
@@ -184,7 +234,7 @@ Otherwise, generate a helpful consultative reply answering their query.`
         }
       }
     } catch (err: any) {
-      logger.error(`[GmailMonitor] Error checking replies for user ${userId}:`, err.message);
+      logger.error(`[GmailMonitor] Error checking replies for user ${userId}: ${err.message || err}`);
     }
   }
 

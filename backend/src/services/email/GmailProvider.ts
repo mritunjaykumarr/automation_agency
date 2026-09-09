@@ -159,9 +159,9 @@ export class GmailProvider implements EmailProvider {
     try {
       const authClient = await getAuthenticatedClient(options.userId);
 
-      // Build RFC 2822 MIME message
-      const utf8Subject = `=?utf-8?B?${Buffer.from(options.subject).toString('base64')}?=`;
-      const messageParts = [
+      // Build RFC 2822 MIME message with proper header/body delimiter
+      const utf8Subject = `=?utf-8?B?${Buffer.from(options.subject || 'Inquiry', 'utf-8').toString('base64')}?=`;
+      const headers = [
         `To: ${options.toEmail}`,
         options.fromName ? `From: "${options.fromName}" <me>` : `From: me`,
         `Subject: ${utf8Subject}`,
@@ -169,11 +169,11 @@ export class GmailProvider implements EmailProvider {
         `MIME-Version: 1.0`,
         `Content-Type: text/html; charset=utf-8`,
         `Content-Transfer-Encoding: base64`,
-        ``,
-        Buffer.from(options.htmlBody, 'utf-8').toString('base64'),
       ].filter(Boolean);
 
-      const rawEmail = messageParts.join('\r\n');
+      const bodyContent = options.htmlBody || '<p>Hello,</p>';
+      const encodedBody = Buffer.from(bodyContent, 'utf-8').toString('base64');
+      const rawEmail = `${headers.join('\r\n')}\r\n\r\n${encodedBody}`;
 
       // Base64URL encode for Gmail API
       const rawMessage = Buffer.from(rawEmail)

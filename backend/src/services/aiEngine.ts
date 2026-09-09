@@ -66,40 +66,40 @@ export async function generateEmailFromAnalysis(
   leadId?: string
 ): Promise<{ subject: string; body: string }> {
   const prompt = `
-You are an expert cold email copywriter for a premium Web Development & Design Agency called "DevCraft Studio" run by Mritunjay Kumar.
+You are an expert cold email copywriter for a premium Web Development & Digital Experience Agency led by Founder Mrityy Dev (Portfolio: https://mritify.online).
 
-You are writing a cold email to: ${businessName} (Website: ${url}).
+You are writing a consultative, high-converting cold email to: ${businessName} (Website: ${url}).
 
 Here is the AI analysis of their website:
 """
 ${analysis}
 """
 
-YOUR GOAL: Write a cold email offering web development services to fix/improve their site based on the analysis provided.
+YOUR GOAL: Write an attractive, professional cold email offering modern web development / redesign services based on the specific issues found in the analysis.
 
 CRITICAL RULES:
-1. The email body MUST be in clean HTML format using <p>, <b>, <i>, <br>, and <ul>/<li> tags.
-2. Keep the email SHORT — maximum 5-6 sentences across 3-4 short paragraphs.
-3. Subject line must be 4-7 words max, feel personal and specific to THEIR website. Do NOT use generic subjects.
-4. Do NOT start with "I came across your website" or "I noticed your business online."
-5. Start by pointing out a SPECIFIC observation about their website (from the analysis).
-6. Use <b> for the key improvement you can offer.
-7. Use <i> for a brief, conversational aside that builds credibility.
-8. Offer a FREE quick audit or a 10-minute call as the CTA — very low pressure.
-9. Sign off with: Mritunjay Kumar, Founder — DevCraft Studio
-10. Do NOT use HTML entities like &#39; — use straight characters only.
-11. The tone should be helpful and observational, NOT salesy. Like a fellow developer pointing something out.
+1. The email body MUST be formatted in clean, modern HTML with inline styling suitable for Gmail:
+   - Use <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; line-height: 1.6; font-size: 15px;"> as wrapper.
+   - Use <p style="margin-bottom: 14px;"> for paragraphs.
+   - Highlight key improvements using <b> tags.
+   - Mention the portfolio link https://mritify.online prominently as a proof of quality and past work.
+   - Include an attractive CTA button or link: <a href="https://mritify.online" style="display: inline-block; background-color: #4f46e5; color: #ffffff; padding: 10px 20px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 14px; margin: 10px 0 16px;">View My Portfolio & Recent Work &rarr;</a>
+2. Keep the copy crisp, helpful, and high-value (under 120 words total).
+3. Subject line must be 4-7 words, personal, curiosity-inducing, mentioning ${businessName} or their website.
+4. Do NOT start with cliché greetings like "I hope this email finds you well" or "I was browsing the internet". Start directly with a sharp observation about their website.
+5. Offer a free 10-minute video audit or redesign mockup as low-pressure CTA.
+6. Sign off strictly as:
+   <div style="margin-top: 20px; padding-top: 14px; border-top: 1px solid #e5e7eb;">
+     <strong style="color: #111827; font-size: 15px;">Mrityy Dev</strong><br/>
+     <span style="color: #6b7280; font-size: 13px;">Founder & Lead Developer</span><br/>
+     <a href="https://mritify.online" style="color: #4f46e5; text-decoration: none; font-size: 13px; font-weight: 600;">mritify.online</a>
+   </div>
+7. Do NOT use HTML entities like &#39; — use standard quotes.
 
-EMAIL STRUCTURE:
-<p>Specific observation about their website (what you noticed)</p>
-<p>What fixing this would do for them — <b>the benefit</b></p>
-<p><i>Brief credibility line — what you do</i></p>
-<p>Low-pressure CTA + signature</p>
-
-Respond ONLY with a JSON object in exactly this format:
+Respond ONLY with a JSON object in this exact format:
 {
   "subject": "Short specific subject",
-  "body": "<p>HTML formatted email body here...</p>"
+  "body": "<div style=\\"font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; line-height: 1.6; font-size: 15px;\\">...</div>"
 }
   `.trim();
 
@@ -107,7 +107,7 @@ Respond ONLY with a JSON object in exactly this format:
     const response = await groq.chat.completions.create({
       messages: [{ role: 'user', content: prompt }],
       model: 'openai/gpt-oss-120b',
-      temperature: 0.75,
+      temperature: 0.7,
       response_format: { type: 'json_object' },
     });
 
@@ -116,13 +116,13 @@ Respond ONLY with a JSON object in exactly this format:
 
     const result = JSON.parse(content);
 
-    let cleanSubject = (result.subject || `Quick note about ${businessName}`)
+    let cleanSubject = (result.subject || `Quick observation regarding ${businessName}`)
       .replace(/&#39;/g, "'")
       .replace(/&amp;/g, '&')
       .replace(/&quot;/g, '"')
       .replace(/<[^>]*>/g, '');
 
-    const pixel = leadId ? `<img src="${process.env.BACKEND_URL || 'http://localhost:5000'}/api/track/open/${leadId}" width="1" height="1" style="display:none;" />` : '';
+    const pixel = leadId ? `<img src="${process.env.BACKEND_URL || 'http://localhost:5000'}/api/track/open/${leadId}" width="1" height="1" style="display:none;" alt="" />` : '';
     let htmlBody = result.body || '';
     htmlBody += pixel;
 
@@ -132,14 +132,23 @@ Respond ONLY with a JSON object in exactly this format:
     };
   } catch (err: any) {
     console.error('Groq AI Email Generation failed:', err.message);
-    const pixel = leadId ? `<img src="${process.env.BACKEND_URL || 'http://localhost:5000'}/api/track/open/${leadId}" width="1" height="1" style="display:none;" />` : '';
+    const pixel = leadId ? `<img src="${process.env.BACKEND_URL || 'http://localhost:5000'}/api/track/open/${leadId}" width="1" height="1" style="display:none;" alt="" />` : '';
     return {
-      subject: `Quick note about ${businessName}'s site`,
-      body: `<p>Hey there,</p>
-<p>I took a quick look at <b>${businessName}</b>'s website and noticed a few areas where the design and user experience could be tightened up — especially on mobile.</p>
-<p><i>We specialize in modern, high-converting website redesigns for businesses like yours.</i></p>
-<p>Would you be open to a free 10-minute site audit? No strings attached — just some quick wins I can share.</p>
-<p>Best regards,<br/><b>Mritunjay Kumar</b><br/>Founder — DevCraft Studio</p>${pixel}`,
+      subject: `Improving ${businessName}'s Website Experience`,
+      body: `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; line-height: 1.6; font-size: 15px; max-width: 600px;">
+  <p style="margin-bottom: 14px;">Hey team at <b>${businessName}</b>,</p>
+  <p style="margin-bottom: 14px;">I was exploring your site (<b>${url}</b>) and noticed a few quick opportunities to noticeably improve mobile responsiveness, page speed, and visitor conversion rates.</p>
+  <p style="margin-bottom: 14px;">I specialize in crafting high-speed, modern websites that turn visitors into paying clients. You can view some of my recent client builds and design work here:</p>
+  <div style="margin: 18px 0;">
+    <a href="https://mritify.online" target="_blank" style="display: inline-block; background-color: #4f46e5; color: #ffffff; padding: 11px 22px; border-radius: 7px; text-decoration: none; font-weight: 600; font-size: 14px; box-shadow: 0 2px 4px rgba(79, 70, 229, 0.25);">Explore My Portfolio &amp; Work &rarr;</a>
+  </div>
+  <p style="margin-bottom: 14px;">Would you be open to a quick, free 10-minute video audit of your site with actionable design recommendations? No sales pressure at all.</p>
+  <div style="margin-top: 22px; padding-top: 14px; border-top: 1px solid #e5e7eb;">
+    <strong style="color: #111827; font-size: 15px;">Mrityy Dev</strong><br/>
+    <span style="color: #6b7280; font-size: 13px;">Founder &amp; Lead Developer</span><br/>
+    <a href="https://mritify.online" target="_blank" style="color: #4f46e5; text-decoration: none; font-size: 13px; font-weight: 600;">mritify.online</a>
+  </div>
+</div>${pixel}`,
     };
   }
 }

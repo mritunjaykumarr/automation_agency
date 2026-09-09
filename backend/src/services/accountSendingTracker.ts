@@ -82,6 +82,12 @@ class AccountSendingTracker {
 
     if (typeof updates.dailyLimit === 'number' && updates.dailyLimit > 0) {
       config.dailyLimit = updates.dailyLimit;
+      if (config.dailyLimit > config.emailsSentToday) {
+        config.isCooldownActive = false;
+        config.cooldownStartTime = undefined;
+        config.nextAvailableTime = undefined;
+        config.currentSendingStatus = 'idle';
+      }
     }
     if (typeof updates.sendDelaySeconds === 'number' && updates.sendDelaySeconds >= 1) {
       config.sendDelaySeconds = updates.sendDelaySeconds;
@@ -94,6 +100,74 @@ class AccountSendingTracker {
     this.trackerMap.set(userId, config);
     this.broadcastUpdate(userId, config);
     return config;
+  }
+
+  /**
+   * Resets active cooldown and emails sent counter immediately (for manual user override or testing)
+   */
+  public resetCooldown(userId: string): AccountSendingConfig {
+    const config = this.trackerMap.get(userId) || {
+      userId,
+      dailyLimit: 5,
+      sendDelaySeconds: 30,
+      cooldownHours: 24,
+      emailsSentToday: 0,
+      isCooldownActive: false,
+      currentSendingStatus: 'idle',
+    };
+
+    config.emailsSentToday = 0;
+    config.isCooldownActive = false;
+    config.cooldownStartTime = undefined;
+    config.nextAvailableTime = undefined;
+    config.currentSendingStatus = 'idle';
+
+    this.trackerMap.set(userId, config);
+    this.broadcastUpdate(userId, config);
+    logger.info(`[AccountTracker] Manual reset of sending limits and cooldown for user ${userId}`);
+    return config;
+  }
+
+  // Active scheduled resume timers per campaign
+  private resumeTimers = new Map<string, NodeJS.Timeout>();
+
+  /**
+   * Schedules campaign resumption automatically when the 24h cooldown expires
+   */
+  public scheduleAutoResume(campaignId: string, userId: string, callback: () => void) {
+    const config = this.trackerMap.get(userId);
+    const msUntilExpiry = config?.nextAvailableTime
+      ? Math.max(1000, new Date(config.nextAvailableTime).getTime() - Date.now())
+      : 5000;
+
+    if (this.resumeTimers.has(campaignId)) {
+      clearTimeout(this.resumeTimers.get(campaignId)!);
+    }
+
+    logger.info(`[AccountTracker] Auto-resume scheduled for campaign ${campaignId} in ${Math.round(msUntilExpiry / 1000)} seconds.`);
+
+    const timer = setTimeout(() => {
+      this.resumeTimers.delete(campaignId);
+      logger.info(`[AccountTracker] Cooldown ended: Auto-resuming campaign ${campaignId}.`);
+      if (config) {
+        config.isCooldownActive = false;
+        config.emailsSentToday = 0;
+        config.cooldownStartTime = undefined;
+        config.nextAvailableTime = undefined;
+        config.currentSendingStatus = 'idle';
+        this.broadcastUpdate(userId, config);
+      }
+      callback();
+    }, Math.min(msUntilExpiry, 2147483647));
+
+    this.resumeTimers.set(campaignId, timer);
+  }
+
+  public cancelScheduledResume(campaignId: string) {
+    if (this.resumeTimers.has(campaignId)) {
+      clearTimeout(this.resumeTimers.get(campaignId)!);
+      this.resumeTimers.delete(campaignId);
+    }
   }
 
   /**

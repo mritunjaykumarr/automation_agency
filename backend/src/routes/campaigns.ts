@@ -14,6 +14,7 @@ import {
   resumeStage,
   getSendingSettings,
   updateSendingSettings,
+  resetCooldown,
 } from '../controllers/campaignController';
 import { requireAuth } from '../middleware/auth';
 
@@ -24,6 +25,7 @@ router.use(requireAuth as any);
 // Settings routes
 router.get('/sending-settings', getSendingSettings as any);
 router.put('/sending-settings', updateSendingSettings as any);
+router.post('/reset-cooldown', resetCooldown as any);
 
 router.get('/', getCampaigns as any);
 router.get('/:id', getCampaignById as any);

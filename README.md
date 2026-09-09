@@ -35,3 +35,7 @@ This platform acts as an autonomous sales agency. It integrates web scraping, ar
 
 ## Setup
 Please refer to [INSTALLATION.md](./INSTALLATION.md) for detailed setup and run instructions.
+
+## Production Testing & QA Checklist
+For the complete test suite, edge case validation matrix, and pre-flight production checklist, see [TEST_CASES_AND_EDGE_CASES.md](./TEST_CASES_AND_EDGE_CASES.md).
+

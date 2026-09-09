@@ -237,6 +237,7 @@ export async function getCampaignSheets(userId: string) {
       let emailsBlocked = 0;
       let repliesReceived = 0;
       let meetingsScheduled = 0;
+      let meetingsRequested = 0;
       let errorOccurred = false;
       let sendLimitReached = false;
       let lastErrorMessage = '';
@@ -257,7 +258,8 @@ export async function getCampaignSheets(userId: string) {
             lastErrorMessage = lead.error_message;
           }
           if (lead.reply_status === 'Reply Received' || lead.reply_status === 'Replied') repliesReceived++;
-          if (lead.meeting_status === 'Calendly Booked' || lead.meeting_status === 'Meeting Requested') meetingsScheduled++;
+          if (lead.meeting_status === 'Calendly Booked') meetingsScheduled++;
+          if (lead.meeting_status === 'Meeting Requested') meetingsRequested++;
         }
       } else {
         try {
@@ -288,7 +290,8 @@ export async function getCampaignSheets(userId: string) {
               lastErrorMessage = errorMsg;
             }
             if (replyStatus === 'Reply Received' || replyStatus === 'Replied') repliesReceived++;
-            if (meetingStatus === 'Calendly Booked' || meetingStatus === 'Meeting Requested') meetingsScheduled++;
+            if (meetingStatus === 'Calendly Booked') meetingsScheduled++;
+            if (meetingStatus === 'Meeting Requested') meetingsRequested++;
           }
         } catch (err: any) {
           logger.warn(`Error reading sheet ${file.id}: ${err.message}`);
@@ -321,9 +324,12 @@ export async function getCampaignSheets(userId: string) {
       } else if (repliesReceived === 0) {
         nextStage = 'Reply Monitoring';
         nextActionLabel = 'Check Replies';
+      } else if (meetingsScheduled > 0) {
+        nextStage = 'Completed';
+        nextActionLabel = 'Meeting Scheduled';
       } else {
         nextStage = 'Meetings';
-        nextActionLabel = 'Process Meetings';
+        nextActionLabel = meetingsRequested > 0 ? 'Awaiting Client Booking' : 'Check Replies';
       }
 
       campaigns.push({
@@ -345,12 +351,13 @@ export async function getCampaignSheets(userId: string) {
         emails_remaining: Math.max(0, validEmails - emailsSent),
         replies_received: repliesReceived,
         meetings_scheduled: meetingsScheduled,
+        meetings_requested: meetingsRequested,
         scraping_status: scrapingStatus,
         ai_status: aiStatus,
         email_generation_status: emailGenStatus,
         email_campaign_status: emailCampStatus,
         reply_status: repliesReceived > 0 ? 'Replied' : 'Pending',
-        meeting_status: meetingsScheduled > 0 ? 'Booked' : 'Pending',
+        meeting_status: meetingsScheduled > 0 ? 'Booked' : meetingsRequested > 0 ? 'Link Sent' : 'Pending',
         next_stage: nextStage,
         next_action_label: nextActionLabel,
         send_limit_reached: sendLimitReached,
@@ -480,4 +487,81 @@ export async function updateSheetRowColumns(
     logger.error(`Error updating sheet ${spreadsheetId} row ${rowIndex}:`, err.message);
     throw err;
   }
+}
+
+/**
+ * Appends a new lead record to the end of a spreadsheet and returns the new row index
+ */
+export async function appendLeadToSheet(
+  userId: string,
+  spreadsheetId: string,
+  leadData: any
+): Promise<number> {
+  const auth = await getAuthenticatedClient(userId);
+  const sheets = google.sheets({ version: 'v4', auth });
+
+  // Read existing rows in Column A to determine the next row index
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: 'Sheet1!A:A',
+  });
+  const rowCount = res.data.values ? res.data.values.length : 1;
+  const rowIndex = rowCount + 1;
+
+  const isEmailSent = leadData.email_status === 'Sent';
+  const emailSentCol = isEmailSent ? 'Yes' : 'No';
+
+  const rowValues = [
+    leadData.company_name || 'N/A',                                    // A (0)
+    leadData.business_name || 'N/A',                                   // B (1)
+    leadData.website || 'N/A',                                         // C (2)
+    leadData.email || 'N/A',                                           // D (3)
+    leadData.contact_phone || 'N/A',                                   // E (4)
+    leadData.search_keyword || 'Test Mode',                            // F (5)
+    leadData.google_query || 'Test Mode Query',                        // G (6)
+    leadData.country || 'Test Region',                                 // H (7)
+    new Date().toISOString(),                                          // I (8)
+    leadData.status || 'Completed',                                    // J (9)
+    leadData.ai_analysis_status || 'Completed',                        // K (10)
+    leadData.email_generation_status || 'Ready',                       // L (11)
+    leadData.email_status || 'Sent',                                   // M (12)
+    emailSentCol,                                                      // N (13)
+    leadData.sent_time || new Date().toISOString(),                    // O (14)
+    leadData.delivery_status || 'Delivered',                           // P (15)
+    new Date().toISOString(),                                          // Q (16)
+    leadData.open_status || 'Unopened',                                // R (17)
+    0,                                                                 // S (18)
+    '',                                                                // T (19)
+    '',                                                                // U (20)
+    leadData.click_status || 'Not Clicked',                            // V (21)
+    0,                                                                 // W (22)
+    leadData.reply_status || 'No Reply',                               // X (23)
+    leadData.reply_time || '',                                         // Y (24)
+    leadData.ai_reply_status || 'Pending',                             // Z (25)
+    leadData.conversation_status || 'Pending',                         // AA (26)
+    leadData.follow_up_status || 'None',                               // AB (27)
+    0,                                                                 // AC (28)
+    '',                                                                // AD (29)
+    leadData.meeting_status || 'No Meeting',                           // AE (30)
+    leadData.calendly_booking || '',                                   // AF (31)
+    spreadsheetId,                                                     // AG (32)
+    '',                                                                // AH (33)
+    new Date().toISOString(),                                          // AI (34)
+    leadData.generated_email_subject || '',                            // AJ (35)
+    leadData.generated_email_body || '',                               // AK (36)
+    leadData.ai_analysis || '',                                        // AL (37)
+  ];
+
+  await sheets.spreadsheets.values.append({
+    spreadsheetId,
+    range: 'Sheet1!A:AL',
+    valueInputOption: 'USER_ENTERED',
+    requestBody: {
+      values: [rowValues],
+    },
+  });
+
+  invalidateSheetCache(spreadsheetId);
+  logger.info(`[GoogleSheetsService] Appended test lead to sheet ${spreadsheetId} at row ${rowIndex}`);
+  return rowIndex;
 }
