@@ -16,7 +16,10 @@
   "license": "ISC",
   "dependencies": {
     "@supabase/supabase-js": "^2.110.6",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
     "@types/morgan": "^1.9.10",
+    "@types/node": "^26.1.1",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "duck-duck-scrape": "^2.2.7",
@@ -27,13 +30,11 @@
     "morgan": "^1.11.0",
     "playwright": "^1.61.1",
     "socket.io": "^4.8.3",
+    "typescript": "^5",
     "winston": "^3.19.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.6",
-    "@types/node": "^26.1.1",
     "@typescript-eslint/eslint-plugin": "^8.64.0",
     "@typescript-eslint/parser": "^8.64.0",
     "eslint": "^10.7.0",
@@ -41,7 +42,6 @@
     "eslint-plugin-prettier": "^5.5.6",
     "husky": "^9.1.7",
     "prettier": "^3.9.5",
-    "ts-node-dev": "^2.0.0",
-    "typescript": "^5"
+    "ts-node-dev": "^2.0.0"
   }
 }
