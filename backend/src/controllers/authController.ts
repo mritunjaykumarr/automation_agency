@@ -20,12 +20,33 @@ export async function storeTokens(req: AuthenticatedRequest, res: Response) {
   try {
     const expiryDate = google_token_expiry ? new Date(google_token_expiry) : null;
 
+    // Google does not always return a refresh token on subsequent OAuth
+    // exchanges. Preserve the last valid token instead of overwriting it with
+    // null, otherwise background Gmail/Sheets jobs stop after the access token
+    // expires.
+    let refreshToken = google_refresh_token;
+    if (!refreshToken) {
+      const { data: existingToken, error: lookupError } = await supabase
+        .from('user_tokens')
+        .select('google_refresh_token')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (lookupError) {
+        console.error('Error loading existing Google refresh token:', lookupError);
+        res.status(500).json({ error: 'Failed to save tokens in database' });
+        return;
+      }
+
+      refreshToken = existingToken?.google_refresh_token ?? null;
+    }
+
     // Upsert into public.user_tokens
     const { data, error } = await supabase.from('user_tokens').upsert(
       {
         user_id: userId,
         google_access_token,
-        google_refresh_token, // might be null if not the first consent screen
+        google_refresh_token: refreshToken,
         google_token_expiry: expiryDate,
         google_scopes,
         updated_at: new Date(),

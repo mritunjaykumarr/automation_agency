@@ -3,7 +3,15 @@ import { supabase } from './supabase';
 
 const CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
 const CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET;
-const REDIRECT_URI = 'postmessage'; // 'postmessage' is standard for client-side OAuth codes, or URL if redirected
+
+function getGoogleErrorMessage(error: any): string {
+  return (
+    error?.response?.data?.error_description ||
+    error?.response?.data?.error ||
+    error?.message ||
+    String(error)
+  );
+}
 
 export function getBaseOAuth2Client() {
   if (!CLIENT_ID || !CLIENT_SECRET) {
@@ -69,8 +77,11 @@ export async function getAuthenticatedClient(userId: string) {
 
       console.log(`Successfully refreshed Google access token for user ${userId}`);
     } catch (err: any) {
-      console.error(`Failed to refresh Google access token for user ${userId}:`, err.message);
-      throw new Error(`Google authentication expired. Please re-authenticate.`);
+      const reason = getGoogleErrorMessage(err);
+      console.error(`Failed to refresh Google access token for user ${userId}: ${reason}`);
+      throw new Error(
+        `Google authentication expired or was revoked. Please re-authenticate. (${reason})`
+      );
     }
   }
 

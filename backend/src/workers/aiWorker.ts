@@ -1,4 +1,4 @@
-import { chromium, Browser } from 'playwright';
+import { chromium, Browser, BrowserContext } from 'playwright';
 import { analyzeWebsite, generateEmailFromAnalysis } from '../services/aiEngine';
 import { getSheetLeads, updateSheetRowColumns } from '../services/googleSheetsService';
 import { io } from '../index';
@@ -11,6 +11,11 @@ interface JobControl {
 }
 
 const activeJobs = new Map<string, JobControl>();
+
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
 
 export function stopAIStage(campaignId: string, pauseOnly = false) {
   for (const suffix of ['analysis', 'generation']) {
@@ -48,9 +53,14 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
   activeJobs.set(controlKey, control);
 
   let browser: Browser | null = null;
+  let context: BrowserContext | null = null;
+  let totalLeads = 0;
+  let completedCount = 0;
+  let failedCount = 0;
 
   try {
     const allLeads = await getSheetLeads(userId, campaignId);
+    totalLeads = allLeads.length;
     // ONLY process pending or previously failed leads
     const pendingLeads = allLeads.filter(
       (l) => l.ai_analysis_status === 'Pending' || l.ai_analysis_status === 'Failed' || !l.ai_analysis_status
@@ -71,24 +81,35 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
     }
 
     logger.info(`[AIWorker] Starting AI Analysis for ${pendingLeads.length} leads in campaign ${campaignId}`);
-    io.to(userId).emit('campaign:progress', {
+    completedCount = allLeads.length - pendingLeads.length;
+    pipelineOrchestrator.updateStageState(
+      userId,
       campaignId,
-      stage: 'AI Analysis',
-      status: 'Running',
-      total: allLeads.length,
-      completed: allLeads.length - pendingLeads.length,
-    });
+      'AI Analysis',
+      'running',
+      totalLeads,
+      completedCount
+    );
 
-    browser = await chromium.launch({
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox'],
-    });
-    const context = await browser.newContext({
-      userAgent:
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-    });
-
-    let completedCount = allLeads.length - pendingLeads.length;
+    // Browser rendering improves the analysis, but it must not be a hard
+    // dependency. Some deployment environments do not include Chromium.
+    try {
+      browser = await chromium.launch({
+        headless: true,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+      });
+      context = await browser.newContext({
+        userAgent:
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+      });
+    } catch (browserError: unknown) {
+      logger.warn(
+        `[AIWorker] Chromium unavailable for campaign ${campaignId}; continuing with previously collected lead text. Error: ${getErrorMessage(browserError)}`
+      );
+      if (browser) await browser.close().catch(() => undefined);
+      browser = null;
+      context = null;
+    }
 
     for (const lead of pendingLeads) {
       if (control.isStopped) {
@@ -100,26 +121,28 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
         break;
       }
 
-      // Mark status as Analyzing (Column K)
-      await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [
-        { range: 'K', values: [['Analyzing']] },
-      ]);
-
-      let scrapedText = '';
+      // Column AL may contain text captured during lead collection. Use it if
+      // live rendering is unavailable or the target site cannot be reached.
+      let scrapedText = lead.ai_analysis || '';
       try {
-        if (lead.website && lead.website !== 'N/A') {
+        await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [
+          { range: 'K', values: [['Analyzing']] },
+        ]);
+
+        if (context && lead.website && lead.website !== 'N/A') {
           const page = await context.newPage();
-          const url = lead.website.startsWith('http') ? lead.website : `https://${lead.website}`;
-          await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 12000 });
-          scrapedText = await page.evaluate(() => document.body?.innerText || '');
-          await page.close().catch(() => {});
+          try {
+            const url = lead.website.startsWith('http') ? lead.website : `https://${lead.website}`;
+            await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 12000 });
+            const renderedText = await page.evaluate(() => document.body?.innerText || '');
+            if (renderedText.trim()) scrapedText = renderedText;
+          } finally {
+            await page.close().catch(() => undefined);
+          }
         }
-      } catch (crawlErr: any) {
-        scrapedText = `Fallback info for ${lead.company_name || lead.business_name}`;
-      }
 
-      try {
         const bName = lead.business_name || lead.company_name || 'Business';
+        if (!scrapedText.trim()) scrapedText = `Business name: ${bName}. Website: ${lead.website || 'Unavailable'}.`;
         const analysis = await analyzeWebsite(bName, lead.website, scrapedText);
         const now = new Date().toISOString();
 
@@ -131,39 +154,64 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
         ]);
 
         completedCount++;
-        io.to(userId).emit('campaign:progress', {
-          campaignId,
-          stage: 'AI Analysis',
-          status: 'Running',
-          total: allLeads.length,
-          completed: completedCount,
-        });
-      } catch (aiErr: any) {
-        logger.error(`[AIWorker] AI Analysis failed for lead row ${lead.sheet_row_index}: ${aiErr.message}`);
-        await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [
-          { range: 'K', values: [['Failed']] },
-          { range: 'AH', values: [[`AI Error: ${aiErr.message}`]] },
-        ]);
+      } catch (leadError: unknown) {
+        failedCount++;
+        const message = getErrorMessage(leadError);
+        logger.error(`[AIWorker] AI Analysis failed for lead row ${lead.sheet_row_index}: ${message}`);
+        try {
+          await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [
+            { range: 'K', values: [['Failed']] },
+            { range: 'AH', values: [[`AI Error: ${message}`]] },
+          ]);
+        } catch (statusError: unknown) {
+          logger.error(
+            `[AIWorker] Could not record failure for lead row ${lead.sheet_row_index}: ${getErrorMessage(statusError)}`
+          );
+        }
       }
+
+      pipelineOrchestrator.updateStageState(
+        userId,
+        campaignId,
+        'AI Analysis',
+        'running',
+        totalLeads,
+        completedCount,
+        failedCount
+      );
     }
 
     if (!control.isStopped && !control.isPaused) {
       logger.info(`[AIWorker] AI Analysis completed successfully for campaign ${campaignId}`);
-      io.to(userId).emit('campaign:progress', {
+      pipelineOrchestrator.updateStageState(
+        userId,
         campaignId,
-        stage: 'AI Analysis',
-        status: 'Completed',
-        total: allLeads.length,
-        completed: completedCount,
-      });
+        'AI Analysis',
+        'completed',
+        totalLeads,
+        completedCount,
+        failedCount
+      );
 
       // Notify orchestrator
       await pipelineOrchestrator.onAIAnalysisCompleted(userId, campaignId);
     }
-  } catch (err: any) {
-    logger.error(`[AIWorker] Error during AI Analysis for campaign ${campaignId}:`, err.message);
+  } catch (error: unknown) {
+    const message = getErrorMessage(error);
+    logger.error(`[AIWorker] Error during AI Analysis for campaign ${campaignId}: ${message}`);
+    pipelineOrchestrator.updateStageState(
+      userId,
+      campaignId,
+      'AI Analysis',
+      'failed',
+      totalLeads,
+      completedCount,
+      Math.max(failedCount, 1),
+      0,
+      message
+    );
   } finally {
-    if (browser) await browser.close().catch(() => {});
+    if (browser) await browser.close().catch(() => undefined);
     activeJobs.delete(controlKey);
   }
 }
