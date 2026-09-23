@@ -114,6 +114,8 @@ class PipelineOrchestrator {
     const targetCampaignId = spreadsheetId || campaignId;
     logger.info(`[PipelineOrchestrator] Scraping completed for campaign ${targetCampaignId}.`);
 
+    if (this.stageStates.get(targetCampaignId)?.status === 'stopped') return;
+
     const mode = this.getCampaignMode(targetCampaignId, userId);
     this.updateStageState(userId, targetCampaignId, 'Scraping', 'completed', 0, 0);
 
@@ -139,6 +141,8 @@ class PipelineOrchestrator {
   public async onAIAnalysisCompleted(userId: string, campaignId: string) {
     logger.info(`[PipelineOrchestrator] AI Analysis completed for campaign ${campaignId}.`);
 
+    if (this.stageStates.get(campaignId)?.status === 'stopped') return;
+
     const mode = this.getCampaignMode(campaignId, userId);
     this.updateStageState(userId, campaignId, 'AI Analysis', 'completed', 0, 0);
 
@@ -163,6 +167,8 @@ class PipelineOrchestrator {
    */
   public async onEmailGenerationCompleted(userId: string, campaignId: string) {
     logger.info(`[PipelineOrchestrator] Email Generation completed for campaign ${campaignId}.`);
+
+    if (this.stageStates.get(campaignId)?.status === 'stopped') return;
 
     const mode = this.getCampaignMode(campaignId, userId);
     this.updateStageState(userId, campaignId, 'Email Generation', 'completed', 0, 0);

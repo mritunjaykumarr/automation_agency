@@ -1,0 +1,78 @@
+import crypto from 'crypto';
+import { logger } from './logger';
+
+const ALGORITHM = 'sha256';
+const SEPARATOR = '.';
+const INNER_SEPARATOR = '__';
+
+function getSecret(): string {
+  const secret = process.env.TRACKING_SECRET;
+  if (!secret) {
+    throw new Error('TRACKING_SECRET environment variable is not set');
+  }
+  return secret;
+}
+
+/**
+ * Generates a signed tracking token from campaign, user, and row identifiers.
+ * Format: base64url(campaignId__userId__rowIndex).hmac_signature
+ */
+export function generateTrackingId(campaignId: string, userId: string, rowIndex: number): string {
+  const payload = [campaignId, userId, String(rowIndex)].join(INNER_SEPARATOR);
+  const encodedPayload = Buffer.from(payload, 'utf-8').toString('base64url');
+  const signature = crypto
+    .createHmac(ALGORITHM, getSecret())
+    .update(encodedPayload)
+    .digest('base64url');
+
+  return `${encodedPayload}${SEPARATOR}${signature}`;
+}
+
+/**
+ * Verifies a signed tracking token and returns the decoded identifiers.
+ * Returns null if the token is invalid or tampered with.
+ */
+export function verifyTrackingId(token: string): { campaignId: string; userId: string; rowIndex: number } | null {
+  try {
+    const dotIndex = token.lastIndexOf(SEPARATOR);
+    if (dotIndex === -1) return null;
+
+    const encodedPayload = token.substring(0, dotIndex);
+    const providedSignature = token.substring(dotIndex + 1);
+
+    // Recompute HMAC
+    const expectedSignature = crypto
+      .createHmac(ALGORITHM, getSecret())
+      .update(encodedPayload)
+      .digest('base64url');
+
+    // Constant-time comparison to prevent timing attacks
+    if (!crypto.timingSafeEqual(
+      Buffer.from(providedSignature, 'utf-8'),
+      Buffer.from(expectedSignature, 'utf-8')
+    )) {
+      return null;
+    }
+
+    // Decode payload
+    const payload = Buffer.from(encodedPayload, 'base64url').toString('utf-8');
+    const parts = payload.split(INNER_SEPARATOR);
+
+    if (parts.length < 3) return null;
+
+    const campaignId = parts[0];
+    const userId = parts[1];
+    const rowIndexPart = parts[2];
+
+    if (!campaignId || !userId || !rowIndexPart) return null;
+
+    const rowIndex = parseInt(rowIndexPart, 10);
+
+    if (isNaN(rowIndex)) return null;
+
+    return { campaignId, userId, rowIndex };
+  } catch (err: any) {
+    logger.warn(`[TrackingTokens] Failed to verify tracking token: ${err.message}`);
+    return null;
+  }
+}

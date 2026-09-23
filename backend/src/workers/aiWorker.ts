@@ -13,8 +13,9 @@ interface JobControl {
 const activeJobs = new Map<string, JobControl>();
 
 export function stopAIStage(campaignId: string, pauseOnly = false) {
-  const control = activeJobs.get(campaignId);
-  if (control) {
+  for (const suffix of ['analysis', 'generation']) {
+    const control = activeJobs.get(`${campaignId}-${suffix}`);
+    if (!control) continue;
     if (pauseOnly) {
       control.isPaused = true;
     } else {
@@ -39,6 +40,10 @@ export class AIWorker {
  */
 export async function runAIAnalysisForCampaign(campaignId: string, userId: string) {
   const controlKey = `${campaignId}-analysis`;
+  if (activeJobs.has(controlKey)) {
+    logger.warn(`[AIWorker] AI Analysis is already active for campaign ${campaignId}`);
+    return;
+  }
   const control: JobControl = { isPaused: false, isStopped: false };
   activeJobs.set(controlKey, control);
 
@@ -168,6 +173,10 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
  */
 export async function runEmailGenerationForCampaign(campaignId: string, userId: string) {
   const controlKey = `${campaignId}-generation`;
+  if (activeJobs.has(controlKey)) {
+    logger.warn(`[AIWorker] Email Generation is already active for campaign ${campaignId}`);
+    return;
+  }
   const control: JobControl = { isPaused: false, isStopped: false };
   activeJobs.set(controlKey, control);
 

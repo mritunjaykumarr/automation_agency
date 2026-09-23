@@ -1,0 +1,9 @@
+backend/.env
+frontend/.env.local
+
+node_modules/
+frontend/.next/
+backend/combined.log
+backend/*.log
+backend/dist/
+n8n/data/

@@ -15,6 +15,10 @@ import { logger } from './utils/logger';
 
 dotenv.config();
 
+// Validate environment variables on startup
+import { validateEnv } from './utils/envValidator';
+validateEnv();
+
 const app = express();
 const server = http.createServer(app);
 
@@ -24,13 +28,49 @@ if (process.env.NODE_ENV !== 'test') {
   AIWorker.startWorker();
 }
 
+const isProduction = process.env.NODE_ENV === 'production';
+
+const isOriginAllowed = (origin?: string): boolean => {
+  if (!origin) return true;
+
+  // Always allow configured origins
+  if (process.env.FRONTEND_URL) {
+    const configuredOrigins = process.env.FRONTEND_URL.split(',').map((o) => o.trim());
+    if (configuredOrigins.includes(origin)) return true;
+  }
+
+  // In production, ONLY allow explicitly configured origins
+  if (isProduction) {
+    return false;
+  }
+
+  // In development, also allow common local dev origins
+  const defaultOrigins = [
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://localhost:3001',
+    'http://127.0.0.1:3001',
+    'http://localhost:5000',
+    'http://127.0.0.1:5000',
+  ];
+
+  if (defaultOrigins.includes(origin)) return true;
+
+  // Allow any localhost or 127.0.0.1 port for local development only
+  return /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+};
+
 // Configure CORS
-app.use(
-  cors({
-    origin: process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',') : ['http://localhost:3000', 'http://localhost:3001'],
-    credentials: true,
-  }),
-);
+const corsOptions: cors.CorsOptions = {
+  origin: (origin, callback) => {
+    callback(null, isOriginAllowed(origin));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
+};
+
+app.use(cors(corsOptions));
 
 app.use(express.json());
 
@@ -58,7 +98,9 @@ app.use('/api/', apiLimiter);
 // Socket.IO Setup
 const io = new Server(server, {
   cors: {
-    origin: process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',') : ['http://localhost:3000', 'http://localhost:3001'],
+    origin: (origin, callback) => {
+      callback(null, isOriginAllowed(origin));
+    },
     methods: ['GET', 'POST'],
     credentials: true,
   },

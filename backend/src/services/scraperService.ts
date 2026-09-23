@@ -1,4 +1,6 @@
 import { chromium, Browser, BrowserContext, Page } from 'playwright';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { supabase } from './supabase';
 import { io } from '../index';
 import { generateRotatedQueries, QueryItem, COUNTRY_MAP } from './dorkGenerator';
@@ -23,6 +25,39 @@ import {
   type EmailCandidate,
   type PhoneCandidate,
 } from './scraperExtraction';
+
+function isPrivateAddress(address: string): boolean {
+  if (net.isIPv4(address)) {
+    const octets = address.split('.').map(Number);
+    const first = octets[0] ?? -1;
+    const second = octets[1] ?? -1;
+    return (
+      first === 0 ||
+      first === 10 ||
+      first === 127 ||
+      (first === 169 && second === 254) ||
+      (first === 172 && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168)
+    );
+  }
+
+  const normalized = address.toLowerCase();
+  return normalized === '::' || normalized === '::1' || normalized.startsWith('fc') || normalized.startsWith('fd') || normalized.startsWith('fe80:');
+}
+
+async function isSafeRemoteUrl(value: string): Promise<boolean> {
+  try {
+    const parsed = new URL(value);
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return false;
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === 'metadata.google.internal') return false;
+    if (net.isIP(hostname)) return !isPrivateAddress(hostname);
+    const addresses = await dns.lookup(hostname, { all: true, verbatim: true });
+    return addresses.length > 0 && addresses.every(({ address }) => !isPrivateAddress(address));
+  } catch {
+    return false;
+  }
+}
 
 export interface ScraperProgress {
   status: 'idle' | 'running' | 'paused' | 'completed' | 'failed' | 'quota_exceeded';
@@ -393,7 +428,7 @@ async function crawlTargetWebsite(
   runState: any,
   emitLog: (msg: string) => void,
 ): Promise<{ leads: LeadData[] }> {
-  if (isIgnoredWebsite(url)) return { leads: [] };
+  if (isIgnoredWebsite(url) || !(await isSafeRemoteUrl(url))) return { leads: [] };
 
   const page = await context.newPage();
   const emailCandidates: EmailCandidate[] = [];
@@ -458,6 +493,7 @@ async function crawlTargetWebsite(
     for (const subpageUrl of subpages) {
       if (runState.isCancelled) break;
       await checkPauseState(runState);
+      if (!(await isSafeRemoteUrl(subpageUrl))) continue;
 
       let subPage: Page | null = null;
       try {
@@ -694,7 +730,10 @@ export async function runAdvancedScraper(
       runState.spreadsheetUrl = sheetResult.spreadsheetUrl || null;
     }
   } catch (err: any) {
-    emitLog(`Warning: Failed to create Live CRM Sheet: ${err.message}`);
+    runState.progress.status = 'failed';
+    emitLog(`Failed to create Live CRM Sheet: ${err.message}`);
+    io.to(userId).emit('scraper:error', { message: 'Unable to create the Google Sheets CRM. Scraping was not started.' });
+    return [];
   }
 
   activeRuns.set(userId, runState);
@@ -738,6 +777,15 @@ export async function runAdvancedScraper(
       deviceScaleFactor: 1,
       hasTouch: false,
       javaScriptEnabled: true,
+    });
+
+    await context.route('**/*', async (route) => {
+      const requestUrl = route.request().url();
+      if (/^https?:/i.test(requestUrl) && !(await isSafeRemoteUrl(requestUrl))) {
+        await route.abort('blockedbyclient');
+        return;
+      }
+      await route.continue();
     });
 
     // Comprehensive anti-detection: override navigator properties, WebGL,

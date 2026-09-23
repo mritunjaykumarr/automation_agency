@@ -30,7 +30,7 @@ class AccountSendingTracker {
       // Default configuration
       config = {
         userId,
-        dailyLimit: parseInt(process.env.DEFAULT_DAILY_LIMIT || '5', 10),
+        dailyLimit: parseInt(process.env.DEFAULT_DAILY_LIMIT || process.env.DAILY_EMAIL_LIMIT || '5', 10),
         sendDelaySeconds: parseInt(process.env.EMAIL_SEND_DELAY_SECONDS || '30', 10),
         cooldownHours: 24,
         emailsSentToday: 0,

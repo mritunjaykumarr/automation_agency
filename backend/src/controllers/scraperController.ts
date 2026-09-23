@@ -38,8 +38,8 @@ export async function triggerScraping(req: AuthenticatedRequest, res: Response) 
     return;
   }
 
-  const maxPages = typeof req.body.maxPages === 'number' ? req.body.maxPages : 3;
-  const concurrency = typeof req.body.concurrency === 'number' ? req.body.concurrency : 3;
+  const maxPages = typeof req.body.maxPages === 'number' ? Math.min(10, Math.max(1, Math.floor(req.body.maxPages))) : 3;
+  const concurrency = typeof req.body.concurrency === 'number' ? Math.min(5, Math.max(1, Math.floor(req.body.concurrency))) : 3;
 
   try {
     // Start background scraper
