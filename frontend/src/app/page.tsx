@@ -98,7 +98,8 @@ const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:500
 
 export default function Home() {
   const router = useRouter();
-  const { user, session, isLoading, logout } = useAuthStore();
+  const { user, session, isLoading, logout, loginWithGoogle } = useAuthStore();
+  const [googleReconnect, setGoogleReconnect] = useState<{ message: string } | null>(null);
 
   const [scraper, setScraper] = useState<ScraperState>({
     status: 'idle',
@@ -195,6 +196,10 @@ export default function Home() {
         setScraper(prev => ({ ...prev, status: 'failed' }));
       });
 
+      socket.on('auth:google_reconnect_required', (data: { message: string }) => {
+        setGoogleReconnect({ message: data?.message || 'Your Google connection expired. Please reconnect.' });
+      });
+
       const fetchStatus = async () => {
         try {
           const res = await fetch(`${BACKEND_URL}/api/scraper/status`, {
@@ -218,6 +223,7 @@ export default function Home() {
       socket.off('scraper:progress');
       socket.off('scraper:complete');
       socket.off('scraper:error');
+      socket.off('auth:google_reconnect_required');
       socket.disconnect();
     };
   }, [session, isLoading, router]);
@@ -303,6 +309,21 @@ export default function Home() {
 
   return (
     <div className="min-h-screen w-full bg-black text-zinc-100 font-sans relative overflow-x-hidden flex flex-col">
+      {/* Google reconnect banner */}
+      {googleReconnect && (
+        <div className="z-30 relative flex items-center justify-between gap-4 px-6 py-3 bg-amber-500/15 border-b border-amber-500/40 text-amber-200">
+          <span className="text-sm font-medium">
+            {googleReconnect.message}
+          </span>
+          <button
+            onClick={() => loginWithGoogle()}
+            className="shrink-0 rounded-lg bg-amber-500 px-4 py-1.5 text-sm font-semibold text-black hover:bg-amber-400 transition-colors"
+          >
+            Reconnect Google
+          </button>
+        </div>
+      )}
+
       {/* Radial glow background spots */}
       <div className="absolute top-[-20%] left-[-10%] w-[800px] h-[800px] rounded-full bg-violet-600/10 blur-[150px] pointer-events-none" />
       <div className="absolute bottom-[-20%] right-[-10%] w-[800px] h-[800px] rounded-full bg-emerald-500/5 blur-[150px] pointer-events-none" />

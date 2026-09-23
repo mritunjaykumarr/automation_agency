@@ -234,7 +234,15 @@ Otherwise, generate a helpful consultative reply answering their query.`
         }
       }
     } catch (err: any) {
-      logger.error(`[GmailMonitor] Error checking replies for user ${userId}: ${err.message || err}`);
+      if (err?.code === 'GOOGLE_REAUTH_REQUIRED') {
+        // Token is dead and has been cleared; the user is now excluded from
+        // checkAllUsers' query, so this won't spam. Log once at warn level.
+        logger.warn(
+          `[GmailMonitor] Google reconnect required for user ${userId}; pausing checks until re-auth. (${err.message})`
+        );
+      } else {
+        logger.error(`[GmailMonitor] Error checking replies for user ${userId}: ${err.message || err}`);
+      }
     }
   }
 
