@@ -294,7 +294,7 @@ export const resetCooldown = async (req: Request, res: Response) => {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    const { accountSendingTracker } = await import('../services/accountSendingTracker');
+    const { accountSendingTracker } = await import('../services/accountSendingTracker.js');
     const updated = accountSendingTracker.resetCooldown(userId);
     res.json({
       success: true,
@@ -315,7 +315,7 @@ export const getSendingSettings = async (req: Request, res: Response) => {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    const { accountSendingTracker } = await import('../services/accountSendingTracker');
+    const { accountSendingTracker } = await import('../services/accountSendingTracker.js');
     const config = await accountSendingTracker.getAccountConfig(userId);
     res.json({
       gmailAccount: config.gmailEmail || 'Authenticated Gmail Account',
@@ -340,7 +340,7 @@ export const updateSendingSettings = async (req: Request, res: Response) => {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    const { accountSendingTracker } = await import('../services/accountSendingTracker');
+    const { accountSendingTracker } = await import('../services/accountSendingTracker.js');
     const updated = accountSendingTracker.updateSettings(userId, {
       dailyLimit: typeof dailyLimit === 'number' ? dailyLimit : undefined,
       sendDelaySeconds: typeof sendDelaySeconds === 'number' ? sendDelaySeconds : undefined,
