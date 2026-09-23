@@ -5,12 +5,14 @@ const CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
 const CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET;
 
 function getGoogleErrorMessage(error: any): string {
-  return (
-    error?.response?.data?.error_description ||
-    error?.response?.data?.error ||
-    error?.message ||
-    String(error)
-  );
+  const responseError = error?.response?.data?.error;
+  const responseDescription = error?.response?.data?.error_description;
+
+  if (responseError && responseDescription) {
+    return `${responseError}: ${responseDescription}`;
+  }
+
+  return responseError || responseDescription || error?.message || String(error);
 }
 
 export function getBaseOAuth2Client() {
