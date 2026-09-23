@@ -8,6 +8,7 @@ import { Play, BarChart3, LogOut, Sparkles, Database, Shield, ShieldCheck, Loade
 import { socket } from '../lib/socket';
 import { CollectedData } from '../components/CollectedData';
 import { TestModeTab } from '../components/TestModeTab';
+import { LandingPage } from '../components/LandingPage';
 
 interface ScraperState {
   status: 'idle' | 'running' | 'paused' | 'completed' | 'failed' | 'quota_exceeded';
@@ -31,68 +32,6 @@ interface ScraperState {
   googleSheetUrl?: string;
 }
 
-function LandingPage({ onStart }: { onStart: () => void }) {
-  const steps = [
-    { icon: Search, label: 'Discover', text: 'Find the right companies across your target markets.' },
-    { icon: Bot, label: 'Understand', text: 'Turn every website into useful, grounded context.' },
-    { icon: Mail, label: 'Reach out', text: 'Send thoughtful, personal outreach from your Gmail.' },
-  ];
-
-  return (
-    <main className="min-h-screen overflow-x-hidden bg-[#f4f1e9] text-[#17221f]">
-      <section className="relative isolate overflow-hidden bg-[#17221f] px-6 pb-20 pt-6 text-[#f4f1e9] sm:px-10 lg:px-16">
-        <div className="pointer-events-none absolute -right-24 top-16 h-80 w-80 rounded-full border border-[#e8f1b5]/20 bg-[#bed7a8]/10 blur-2xl" />
-        <div className="pointer-events-none absolute bottom-[-180px] left-1/3 h-96 w-96 rounded-full border border-[#e8f1b5]/10" />
-        <nav className="relative z-10 mx-auto flex max-w-7xl items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#e8f1b5] text-sm font-bold text-[#17221f]">R</div>
-            <span className="text-lg font-semibold tracking-[-0.04em]">relay</span>
-          </div>
-          <div className="hidden items-center gap-8 text-sm text-[#b9c3bc] md:flex">
-            <a href="#workflow" className="transition-colors hover:text-white">Workflow</a>
-            <a href="#control" className="transition-colors hover:text-white">Control room</a>
-            <a href="#trust" className="transition-colors hover:text-white">Built for trust</a>
-          </div>
-          <button onClick={onStart} className="rounded-full border border-[#b9c3bc]/30 px-4 py-2 text-sm font-medium transition-colors hover:border-[#e8f1b5] hover:text-[#e8f1b5]">
-            Sign in <ArrowUpRight className="ml-1 inline h-4 w-4" />
-          </button>
-        </nav>
-
-        <div className="relative z-10 mx-auto grid max-w-7xl items-end gap-14 pb-4 pt-24 lg:grid-cols-[1.05fr_0.95fr] lg:gap-20 lg:pt-32">
-          <div>
-            <p className="mb-7 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.2em] text-[#e8f1b5]"><span className="h-2 w-2 rounded-full bg-[#e8f1b5]" /> The quiet engine behind good outreach</p>
-            <h1 className="max-w-4xl text-5xl font-semibold leading-[0.98] tracking-[-0.07em] sm:text-7xl lg:text-[6.5rem]">More signal.<br /><span className="text-[#e8f1b5]">Less busywork.</span></h1>
-            <p className="mt-8 max-w-xl text-lg leading-8 text-[#c1cbc4]">Relay finds the right prospects, understands what matters on their websites, and helps you start conversations that feel human.</p>
-            <div className="mt-10 flex flex-col gap-3 sm:flex-row">
-              <button onClick={onStart} className="group rounded-full bg-[#e8f1b5] px-6 py-3.5 text-sm font-semibold text-[#17221f] transition-transform hover:-translate-y-0.5">
-                Build your first campaign <ArrowUpRight className="ml-2 inline h-4 w-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-              </button>
-              <a href="#workflow" className="rounded-full border border-[#b9c3bc]/30 px-6 py-3.5 text-center text-sm font-semibold text-[#f4f1e9] transition-colors hover:border-[#e8f1b5]">See how it works</a>
-            </div>
-          </div>
-          <div id="control" className="relative lg:pb-2">
-            <div className="rounded-[2rem] border border-white/15 bg-white/[0.07] p-3 shadow-2xl backdrop-blur-sm">
-              <div className="rounded-[1.5rem] bg-[#f4f1e9] p-5 text-[#17221f] sm:p-7">
-                <div className="flex items-center justify-between border-b border-[#17221f]/10 pb-5"><div><p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#718078]">Campaign pulse</p><p className="mt-1 text-xl font-semibold tracking-[-0.04em]">Northstar / Q3</p></div><span className="rounded-full bg-[#dcecc9] px-3 py-1 text-xs font-semibold text-[#315b3b]">Live</span></div>
-                <div className="grid grid-cols-3 gap-3 py-6"><div><p className="text-2xl font-semibold">1,248</p><p className="mt-1 text-xs text-[#718078]">Leads found</p></div><div><p className="text-2xl font-semibold">86%</p><p className="mt-1 text-xs text-[#718078]">Context ready</p></div><div><p className="text-2xl font-semibold">42</p><p className="mt-1 text-xs text-[#718078]">Replies</p></div></div>
-                <div className="rounded-2xl bg-[#e9e8dc] p-4"><div className="mb-3 flex items-center justify-between text-xs font-semibold"><span>Automation flow</span><span className="text-[#718078]">3 of 4</span></div><div className="flex items-center gap-2"><span className="h-2 flex-1 rounded-full bg-[#9fbe80]" /><span className="h-2 flex-1 rounded-full bg-[#9fbe80]" /><span className="h-2 flex-1 rounded-full bg-[#9fbe80]" /><span className="h-2 flex-1 rounded-full bg-[#c9d0c6]" /></div><div className="mt-4 flex items-center gap-3 text-sm"><div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#17221f] text-[#e8f1b5]"><Mail className="h-4 w-4" /></div><span>Personalized emails are ready to review</span><CheckCircle2 className="ml-auto h-4 w-4 text-[#467c52]" /></div></div>
-              </div>
-            </div>
-            <div className="absolute -bottom-7 -left-7 hidden rounded-2xl border border-[#e8f1b5]/20 bg-[#2a3933] px-5 py-4 shadow-xl sm:block"><p className="text-xs text-[#b9c3bc]">Last reply</p><p className="mt-1 text-sm font-medium text-[#f4f1e9]">&ldquo;This is exactly what we need.&rdquo;</p></div>
-          </div>
-        </div>
-      </section>
-
-      <section id="workflow" className="mx-auto max-w-7xl px-6 py-24 sm:px-10 lg:px-16 lg:py-32">
-        <div className="grid gap-12 lg:grid-cols-[0.8fr_1.2fr] lg:gap-24"><div><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#66825e]">One connected workflow</p><h2 className="mt-5 max-w-md text-4xl font-semibold leading-tight tracking-[-0.06em] sm:text-5xl">The work moves forward. You stay in control.</h2></div><div className="grid gap-4 sm:grid-cols-3">{steps.map((step, index) => <div key={step.label} className="border-t border-[#17221f]/20 pt-5"><div className="flex items-center justify-between"><step.icon className="h-5 w-5 text-[#66825e]" /><span className="font-mono text-xs text-[#8b9890]">0{index + 1}</span></div><h3 className="mt-12 text-lg font-semibold">{step.label}</h3><p className="mt-3 text-sm leading-6 text-[#66736b]">{step.text}</p></div>)}</div></div>
-      </section>
-
-      <section id="trust" className="border-y border-[#17221f]/10 bg-[#e9e8dc] px-6 py-20 sm:px-10 lg:px-16"><div className="mx-auto grid max-w-7xl items-center gap-12 lg:grid-cols-[1fr_1fr]"><div><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#66825e]">Designed for responsible growth</p><h2 className="mt-5 max-w-xl text-4xl font-semibold leading-tight tracking-[-0.06em] sm:text-5xl">A clear trail from lead to conversation.</h2></div><div className="grid gap-5 sm:grid-cols-2"><div className="rounded-2xl bg-[#f4f1e9] p-5"><ShieldCheck className="h-5 w-5 text-[#66825e]" /><p className="mt-8 font-semibold">Human approval, where it matters</p><p className="mt-2 text-sm leading-6 text-[#66736b]">Pause, review, and resume every stage without losing your place.</p></div><div className="rounded-2xl bg-[#17221f] p-5 text-[#f4f1e9]"><FileSpreadsheet className="h-5 w-5 text-[#e8f1b5]" /><p className="mt-8 font-semibold">Your Sheet stays the source</p><p className="mt-2 text-sm leading-6 text-[#b9c3bc]">Every status, note, and next action stays visible in one shared record.</p></div></div></div></section>
-
-      <footer className="mx-auto flex max-w-7xl flex-col gap-5 px-6 py-10 text-sm text-[#66736b] sm:px-10 md:flex-row md:items-center md:justify-between lg:px-16"><div className="flex items-center gap-2 font-semibold text-[#17221f]"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#17221f] text-xs text-[#e8f1b5]">R</span> relay</div><p>Prospecting infrastructure for teams that care about the details.</p><button onClick={onStart} className="font-semibold text-[#17221f] hover:text-[#66825e]">Start a campaign <ArrowUpRight className="ml-1 inline h-4 w-4" /></button></footer>
-    </main>
-  );
-}
 
 const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000';
 
