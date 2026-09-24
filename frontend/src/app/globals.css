@@ -207,6 +207,50 @@ html.lenis body {
   will-change: transform;
 }
 
+/* --- Horizontal showcase: native swipe by default, JS-pinned scrub on desktop ---
+   Default (mobile / reduced-motion / no-JS) is a self-contained horizontal
+   scroller, so it never pushes the page sideways. The .is-pinned class is added
+   by JS only when GSAP actually drives the pin. */
+.hscroll-inner {
+  display: flex;
+  gap: 1.25rem;
+  padding-inline: 1.25rem;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.hscroll-inner::-webkit-scrollbar {
+  display: none;
+}
+.hscroll-panel {
+  flex: 0 0 auto;
+  width: min(86vw, 30rem);
+  min-height: 22rem;
+  scroll-snap-align: center;
+}
+@media (min-width: 640px) {
+  .hscroll-inner {
+    padding-inline: 2rem;
+  }
+}
+.hscroll.is-pinned {
+  display: flex;
+  align-items: center;
+  height: 100vh;
+  overflow: hidden;
+}
+.hscroll.is-pinned .hscroll-inner {
+  overflow: visible;
+  scroll-snap-type: none;
+  width: max-content;
+  padding-inline: max(2rem, calc((100vw - 72rem) / 2));
+}
+.hscroll.is-pinned .hscroll-panel {
+  width: 30rem;
+  min-height: 26rem;
+}
+
 /* --- Dark-mode variants for the new landing surfaces --- */
 @media (prefers-color-scheme: dark) {
   :root {

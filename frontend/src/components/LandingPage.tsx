@@ -82,6 +82,15 @@ const MARQUEE = [
 
 const PROOF = ['No lists to buy', 'Your domain, your reputation', 'Invite-based rollout'];
 
+// Panels for the horizontally-pinned "one run" showcase (scroll-scrubbed on desktop).
+const SHOWCASE = [
+  { icon: Search, stat: '1,240', label: 'leads sourced', text: 'From a single overnight run across your target countries and keywords — no lists bought.' },
+  { icon: Sparkles, stat: '512', label: 'emails written', text: 'Each one grounded in what actually matters on the prospect’s own website.' },
+  { icon: CalendarDays, stat: '9', label: 'meetings booked', text: 'AI spotted buying intent in replies and dropped in a single-use Calendly link.' },
+  { icon: ShieldCheck, stat: '100%', label: 'verified', text: 'Every address classified valid, duplicate or invalid before it ever reached you.' },
+  { icon: FileSpreadsheet, stat: '1', label: 'source of truth', text: 'Every lead, status, reply and next action lives in your Google Sheet.' },
+];
+
 export function LandingPage({ onStart }: { onStart: () => void }) {
   const rootRef = useRef<HTMLElement>(null);
   const [showScene, setShowScene] = useState(false);
@@ -246,6 +255,36 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
         return () => {
           splits.forEach((s) => s.revert());
           cleanups.forEach((fn) => fn());
+        };
+      }, root);
+
+      // Horizontal pinned showcase — desktop + motion only; mobile/reduced-motion
+      // fall back to the native horizontal swipe defined in CSS.
+      mm.add('(prefers-reduced-motion: no-preference) and (min-width: 1024px)', () => {
+        const section = root.querySelector<HTMLElement>('[data-hscroll]');
+        const track = root.querySelector<HTMLElement>('[data-hscroll-track]');
+        if (!section || !track) return;
+
+        section.classList.add('is-pinned');
+        const distance = () => Math.max(0, track.scrollWidth - window.innerWidth);
+
+        gsap.to(track, {
+          x: () => -distance(),
+          ease: 'none',
+          scrollTrigger: {
+            trigger: section,
+            start: 'top top',
+            end: () => `+=${distance()}`,
+            pin: true,
+            scrub: 1,
+            anticipatePin: 1,
+            invalidateOnRefresh: true,
+          },
+        });
+
+        return () => {
+          section.classList.remove('is-pinned');
+          gsap.set(track, { clearProps: 'transform' });
         };
       }, root);
       } catch {
@@ -589,6 +628,50 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
               </div>
             ))}
           </div>
+        </div>
+      </section>
+      {/* HORIZONTAL SHOWCASE — pinned + scroll-scrubbed on desktop, native swipe elsewhere */}
+      <section data-hscroll className="hscroll bg-[#17221f] py-20 text-[#f4f1e9]">
+        <div className="hscroll-inner" data-hscroll-track>
+          {/* lead panel */}
+          <div className="hscroll-panel">
+            <div className="flex h-full flex-col justify-center">
+              <p className="text-sm font-medium uppercase tracking-widest text-[#9fbe80]">
+                One run, end to end
+              </p>
+              <h2 className="mt-3 text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
+                What a single Relay run looks like.
+              </h2>
+              <p className="mt-4 max-w-sm text-[color:var(--relay-muted-dark)]">
+                Scroll across a real pipeline — from the first Google search to the meeting on your
+                calendar.
+              </p>
+              <span className="mt-6 inline-flex items-center gap-2 text-sm text-[color:var(--relay-muted-dark)]">
+                <ArrowUpRight className="h-4 w-4 rotate-45" />
+                Keep scrolling
+              </span>
+            </div>
+          </div>
+
+          {SHOWCASE.map((s, i) => (
+            <div key={s.label} className="hscroll-panel">
+              <div className="flex h-full flex-col justify-between rounded-3xl border border-[color:var(--relay-line-dark)] bg-[#0f1613] p-8">
+                <div className="flex items-center justify-between">
+                  <span className="grid h-12 w-12 place-items-center rounded-2xl bg-[#17221f] text-[#e8f1b5]">
+                    <s.icon className="h-6 w-6" />
+                  </span>
+                  <span className="text-sm tabular-nums text-[color:var(--relay-muted)]">
+                    {String(i + 1).padStart(2, '0')} / {String(SHOWCASE.length).padStart(2, '0')}
+                  </span>
+                </div>
+                <div>
+                  <p className="stat-num text-6xl font-semibold tracking-tight">{s.stat}</p>
+                  <p className="mt-1 text-lg font-medium capitalize text-[#f4f1e9]">{s.label}</p>
+                  <p className="mt-4 leading-relaxed text-[color:var(--relay-muted-dark)]">{s.text}</p>
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       </section>
       {/* PRICING */}
