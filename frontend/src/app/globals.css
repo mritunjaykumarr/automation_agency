@@ -75,7 +75,7 @@ html.lenis body {
   overflow-x: clip;
 }
 
-/* --- Hero 3D canvas layering (sits BEHIND the hero content) --- */
+/* --- Hero automation map (lightweight DOM/SVG, no WebGL) --- */
 .hero-canvas {
   position: absolute;
   inset: 0;
@@ -84,6 +84,68 @@ html.lenis body {
   /* fade the orb away from the headline (left) toward the product card (right) */
   -webkit-mask-image: radial-gradient(120% 92% at 78% 42%, #000 0%, #000 36%, transparent 74%);
   mask-image: radial-gradient(120% 92% at 78% 42%, #000 0%, #000 36%, transparent 74%);
+}
+.hero-network {
+  position: absolute;
+  right: max(-4rem, calc((100vw - 76rem) / 2));
+  top: 50%;
+  width: min(48rem, 58vw);
+  aspect-ratio: 1.18;
+  transform: translateY(-50%);
+  opacity: 0.68;
+}
+.hero-network svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hero-network-line {
+  stroke: rgba(102, 130, 94, 0.36);
+  stroke-width: 1.5;
+  stroke-dasharray: 7 9;
+  animation: relay-flow 12s linear infinite;
+}
+.hero-network-line.line-b { animation-direction: reverse; animation-duration: 15s; }
+.hero-network-line.line-c { animation-duration: 18s; }
+.hero-network-pulse { fill: var(--relay-moss); filter: drop-shadow(0 0 7px var(--relay-sage)); }
+.pulse-a { animation: relay-pulse 2.8s ease-in-out infinite; }
+.pulse-b { animation: relay-pulse 2.8s 1.4s ease-in-out infinite; }
+.hero-network-node,
+.hero-network-core {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  border: 1px solid var(--relay-line-strong);
+  border-radius: 0.9rem;
+  background: rgba(244, 241, 233, 0.82);
+  color: var(--relay-moss);
+  padding: 0.65rem 0.8rem;
+  box-shadow: 0 16px 35px -24px rgba(23, 34, 31, 0.65);
+  backdrop-filter: blur(10px);
+  font-size: 0.72rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.hero-network-core {
+  left: 46.5%;
+  top: 49.5%;
+  transform: translate(-50%, -50%);
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 1rem 1.2rem;
+  border-radius: 1.25rem;
+  background: var(--relay-ink);
+  color: var(--relay-lime);
+  box-shadow: 0 22px 48px -22px rgba(23, 34, 31, 0.8);
+}
+.node-search { left: 3%; top: 23%; }
+.node-ai { left: 38%; top: 3%; }
+.node-mail { right: 1%; top: 22%; }
+.node-sheet { right: 0; bottom: 17%; }
+@keyframes relay-flow { to { stroke-dashoffset: -160; } }
+@keyframes relay-pulse { 50% { r: 10px; opacity: 0.25; } }
+@media (max-width: 767px) {
+  .hero-network { width: 42rem; right: -22rem; opacity: 0.38; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-network-line, .hero-network-pulse { animation: none; }
 }
 
 /* --- Aurora glow behind the hero --- */

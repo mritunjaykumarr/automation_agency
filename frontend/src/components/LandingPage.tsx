@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import dynamic from 'next/dynamic';
 import { motion } from 'framer-motion';
 import {
   ArrowUpRight, Search, Bot, Mail, Reply, CalendarDays, FileSpreadsheet,
@@ -9,9 +8,6 @@ import {
   Terminal, Loader2, Lock,
 } from 'lucide-react';
 import { SmoothScroll } from './landing/SmoothScroll';
-
-// Client-only 3D hero backdrop — never server-rendered.
-const HeroScene = dynamic(() => import('./landing/HeroScene'), { ssr: false });
 
 // Your website form API key (Web3Forms access key)
 const WEB3FORMS_ACCESS_KEY = 'af71a9aa-dfeb-4439-a91b-afa7bc2e17d8';
@@ -88,15 +84,12 @@ const SHOWCASE = [
 
 export function LandingPage({ onStart }: { onStart: () => void }) {
   const rootRef = useRef<HTMLElement>(null);
-  const [showScene, setShowScene] = useState(false);
   const [accessGranted, setAccessGranted] = useState(false);
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Client-only: decide whether to mount the 3D scene, and read any prior access flag.
+  // Client-only: read any prior access flag.
   useEffect(() => {
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    setShowScene(!reduced);
     try {
       if (localStorage.getItem(ACCESS_FLAG) === '1') setAccessGranted(true);
     } catch {
@@ -149,7 +142,7 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
           .from(q('[data-hero-copy]'), { y: 24, opacity: 0, duration: 0.7 }, '-=0.45')
           .from(q('[data-hero-art]'), { y: 44, opacity: 0, scale: 0.96, duration: 0.9 }, '-=0.55');
 
-        // --- Hero canvas parallax (scrubbed) ---
+        // --- Hero automation-map parallax (scrubbed) ---
         const canvas = root.querySelector('.hero-canvas');
         if (canvas) {
           gsap.to(canvas, {
@@ -299,7 +292,7 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
         section.classList.add('is-slides');
         // Give the section a deterministic scroll runway. The stage itself is
         // CSS-sticky, so no generated pin spacer can overlap the next section or
-        // become stale after fonts/canvas content changes the page layout.
+        // become stale after fonts or responsive content changes the page layout.
         section.style.setProperty('--journey-scroll', `${100 + (n - 1) * 85}vh`);
         gsap.set(slides, { autoAlpha: 0, yPercent: 6 });
         gsap.set(slides[0], { autoAlpha: 1, yPercent: 0 });
@@ -327,7 +320,7 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
             .to(slides[i], { autoAlpha: 1, yPercent: 0, duration: 0.6, ease: 'power2.out' }, '<0.12');
         }
 
-        // The scene and web fonts are both loaded asynchronously, so refresh
+        // Web fonts load asynchronously, so refresh
         // once the complete deck has contributed its measurements.
         requestAnimationFrame(() => ScrollTrigger.refresh());
 
@@ -426,7 +419,22 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
       {/* HERO */}
       <section data-hero id="top" className="relative overflow-hidden">
         <div className="hero-aurora" aria-hidden="true" />
-        <div className="hero-canvas" aria-hidden="true">{showScene && <HeroScene />}</div>
+        <div className="hero-canvas" aria-hidden="true">
+          <div className="hero-network">
+            <svg viewBox="0 0 620 520" fill="none" role="presentation">
+              <path className="hero-network-line line-a" d="M72 142C180 142 177 258 288 258S396 135 548 135" />
+              <path className="hero-network-line line-b" d="M80 382C190 382 193 258 288 258S403 386 552 386" />
+              <path className="hero-network-line line-c" d="M288 258V70M288 258V454" />
+              <circle className="hero-network-pulse pulse-a" cx="72" cy="142" r="5" />
+              <circle className="hero-network-pulse pulse-b" cx="80" cy="382" r="5" />
+            </svg>
+            <div className="hero-network-node node-search"><Search className="h-5 w-5" /><span>Find leads</span></div>
+            <div className="hero-network-node node-ai"><Sparkles className="h-5 w-5" /><span>AI writes</span></div>
+            <div className="hero-network-node node-mail"><Mail className="h-5 w-5" /><span>Gmail sends</span></div>
+            <div className="hero-network-node node-sheet"><FileSpreadsheet className="h-5 w-5" /><span>Sheet updates</span></div>
+            <div className="hero-network-core"><Zap className="h-7 w-7" /><span>Relay</span></div>
+          </div>
+        </div>
 
         <div className="relative z-10 mx-auto grid max-w-6xl items-center gap-12 px-5 pb-20 pt-16 sm:px-8 sm:pt-24 lg:grid-cols-[1.05fr_0.95fr] lg:gap-8 lg:pb-28 lg:pt-28">
           <div className="min-w-0">
@@ -481,7 +489,7 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
             </div>
           </div>
 
-          {/* Product card — floats beside the 3D orb */}
+          {/* Product card — layered over the automation map */}
           <div data-hero-art className="min-w-0">
             <div className="rounded-2xl border border-[color:var(--relay-line-strong)] bg-[#f4f1e9]/80 p-5 shadow-[0_24px_60px_-32px_rgba(23,34,31,0.55)] backdrop-blur-xl">
               <div className="flex items-center justify-between border-b border-[color:var(--relay-line)] pb-3">
