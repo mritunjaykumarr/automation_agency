@@ -307,10 +307,14 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
 
         const tl = gsap.timeline({
           scrollTrigger: {
-            trigger: pin,
+            // Use the section as the scroll range and pin its inner stage. Pinning
+            // the trigger itself can leave ScrollTrigger with a zero/unstable
+            // range after its spacer is inserted (especially when Lenis refreshes).
+            trigger: section,
             start: 'top top',
             end: () => '+=' + Math.round((n - 1) * 0.85 * window.innerHeight),
-            pin: true,
+            pin,
+            pinSpacing: true,
             scrub: 1,
             anticipatePin: 1,
             invalidateOnRefresh: true,
@@ -324,6 +328,10 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
           tl.to(slides[i - 1], { autoAlpha: 0, yPercent: -6, duration: 0.6, ease: 'power2.inOut' })
             .to(slides[i], { autoAlpha: 1, yPercent: 0, duration: 0.6, ease: 'power2.out' }, '<0.12');
         }
+
+        // The scene and web fonts are both loaded asynchronously, so refresh
+        // once the complete deck has contributed its measurements.
+        requestAnimationFrame(() => ScrollTrigger.refresh());
 
         return () => {
           tl.scrollTrigger?.kill();
