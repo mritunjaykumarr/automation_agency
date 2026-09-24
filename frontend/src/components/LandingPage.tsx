@@ -84,11 +84,11 @@ const PROOF = ['No lists to buy', 'Your domain, your reputation', 'Invite-based 
 
 // Panels for the horizontally-pinned "one run" showcase (scroll-scrubbed on desktop).
 const SHOWCASE = [
-  { icon: Search, stat: '1,240', label: 'leads sourced', text: 'From a single overnight run across your target countries and keywords — no lists bought.' },
-  { icon: Sparkles, stat: '512', label: 'emails written', text: 'Each one grounded in what actually matters on the prospect’s own website.' },
-  { icon: CalendarDays, stat: '9', label: 'meetings booked', text: 'AI spotted buying intent in replies and dropped in a single-use Calendly link.' },
-  { icon: ShieldCheck, stat: '100%', label: 'verified', text: 'Every address classified valid, duplicate or invalid before it ever reached you.' },
-  { icon: FileSpreadsheet, stat: '1', label: 'source of truth', text: 'Every lead, status, reply and next action lives in your Google Sheet.' },
+  { icon: Search, stat: '1,240', label: 'leads sourced', text: 'From a single overnight run across your target countries and keywords — no lists bought.', img: 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=800&q=60' },
+  { icon: Sparkles, stat: '512', label: 'emails written', text: 'Each one grounded in what actually matters on the prospect’s own website.', img: 'https://images.unsplash.com/photo-1450101499163-c8848c66ca85?auto=format&fit=crop&w=800&q=60' },
+  { icon: CalendarDays, stat: '9', label: 'meetings booked', text: 'AI spotted buying intent in replies and dropped in a single-use Calendly link.', img: 'https://images.unsplash.com/photo-1517048676732-d65bc937f952?auto=format&fit=crop&w=800&q=60' },
+  { icon: ShieldCheck, stat: '100%', label: 'verified', text: 'Every address classified valid, duplicate or invalid before it ever reached you.', img: 'https://images.unsplash.com/photo-1554224155-6726b3ff858f?auto=format&fit=crop&w=800&q=60' },
+  { icon: FileSpreadsheet, stat: '1', label: 'source of truth', text: 'Every lead, status, reply and next action lives in your Google Sheet.', img: 'https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=800&q=60' },
 ];
 
 export function LandingPage({ onStart }: { onStart: () => void }) {
@@ -189,6 +189,28 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
             scrollTrigger: { trigger: el, start: 'top 88%', once: true },
           });
         });
+
+        // --- Feature grid: staggered "steps" that batch-reveal as they enter view ---
+        const featureCards = q('[data-feature]');
+        if (featureCards.length) {
+          gsap.set(featureCards, { autoAlpha: 0, y: 44 });
+          ScrollTrigger.batch(featureCards, {
+            start: 'top 90%',
+            once: true,
+            onEnter: (batch) =>
+              gsap.to(batch, {
+                autoAlpha: 1,
+                y: 0,
+                duration: 0.7,
+                ease: 'power3.out',
+                stagger: 0.09,
+                overwrite: true,
+                // hand transform back to CSS so the hover lift works after entrance
+                onComplete: () => gsap.set(batch, { clearProps: 'transform' }),
+              }),
+          });
+        }
+
         // --- Count-ups: write into the number text node, keep the suffix sibling ---
         q('[data-count]').forEach((el) => {
           const node = el.firstChild;
@@ -618,9 +640,12 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
           </div>
 
           <div className="mt-12 grid grid-cols-1 gap-px overflow-hidden rounded-2xl border border-[color:var(--relay-line)] bg-[color:var(--relay-line)] sm:grid-cols-2 lg:grid-cols-3">
-            {FEATURES.map((f) => (
-              <div key={f.title} data-reveal className="min-w-0 bg-[#f4f1e9] p-6">
-                <span className="grid h-11 w-11 place-items-center rounded-xl bg-[#17221f] text-[#e8f1b5]">
+            {FEATURES.map((f, i) => (
+              <div key={f.title} data-feature className="feature-card group relative min-w-0 bg-[#f4f1e9] p-6">
+                <span className="feature-index absolute right-5 top-5 text-xs font-semibold tabular-nums">
+                  {String(i + 1).padStart(2, '0')}
+                </span>
+                <span className="feature-icon grid h-11 w-11 place-items-center rounded-xl bg-[#17221f] text-[#e8f1b5]">
                   <f.icon className="h-5 w-5" />
                 </span>
                 <h3 className="mt-4 text-base font-semibold">{f.title}</h3>
@@ -655,16 +680,26 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
 
           {SHOWCASE.map((s, i) => (
             <div key={s.label} className="hscroll-panel">
-              <div className="flex h-full flex-col justify-between rounded-3xl border border-[color:var(--relay-line-dark)] bg-[#0f1613] p-8">
-                <div className="flex items-center justify-between">
-                  <span className="grid h-12 w-12 place-items-center rounded-2xl bg-[#17221f] text-[#e8f1b5]">
+              <div className="relative flex h-full flex-col justify-between overflow-hidden rounded-3xl border border-[color:var(--relay-line-dark)] bg-[#0f1613] p-8">
+                {/* internet image (Unsplash) sits behind the content, dimmed + gradient-masked */}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={s.img}
+                  alt=""
+                  aria-hidden="true"
+                  loading="lazy"
+                  className="showcase-img pointer-events-none absolute inset-0 h-full w-full object-cover opacity-40"
+                />
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0f1613] via-[#0f1613]/85 to-[#0f1613]/25" />
+                <div className="relative z-10 flex items-center justify-between">
+                  <span className="grid h-12 w-12 place-items-center rounded-2xl bg-[#17221f]/80 text-[#e8f1b5] backdrop-blur-sm">
                     <s.icon className="h-6 w-6" />
                   </span>
-                  <span className="text-sm tabular-nums text-[color:var(--relay-muted)]">
+                  <span className="text-sm tabular-nums text-[color:var(--relay-muted-dark)]">
                     {String(i + 1).padStart(2, '0')} / {String(SHOWCASE.length).padStart(2, '0')}
                   </span>
                 </div>
-                <div>
+                <div className="relative z-10">
                   <p className="stat-num text-6xl font-semibold tracking-tight">{s.stat}</p>
                   <p className="mt-1 text-lg font-medium capitalize text-[#f4f1e9]">{s.label}</p>
                   <p className="mt-4 leading-relaxed text-[color:var(--relay-muted-dark)]">{s.text}</p>

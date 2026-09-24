@@ -207,6 +207,59 @@ html.lenis body {
   will-change: transform;
 }
 
+/* --- Feature grid: batch-revealed "steps" with interactive hover polish ---
+   Entrance (translate/opacity) is driven by GSAP ScrollTrigger.batch; transform
+   is cleared on complete so these hover transitions own it afterwards. */
+.feature-card {
+  transition:
+    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.4s ease,
+    background-color 0.4s ease,
+    color 0.4s ease;
+}
+.feature-card:hover {
+  transform: translateY(-6px);
+  z-index: 1;
+  background-color: var(--relay-ink);
+  color: var(--relay-cream);
+  box-shadow: 0 22px 48px -26px rgba(23, 34, 31, 0.6);
+}
+.feature-card:hover h3 {
+  color: var(--relay-cream);
+}
+.feature-card:hover p {
+  color: var(--relay-muted-dark);
+}
+.feature-icon {
+  transition:
+    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.4s ease,
+    color 0.4s ease;
+}
+.feature-card:hover .feature-icon {
+  background-color: var(--relay-lime);
+  color: var(--relay-ink);
+  transform: scale(1.08) rotate(-3deg);
+}
+.feature-index {
+  color: var(--relay-muted);
+  opacity: 0.65;
+  transition: color 0.4s ease, opacity 0.4s ease;
+}
+.feature-card:hover .feature-index {
+  color: var(--relay-sage);
+  opacity: 1;
+}
+
+/* --- Showcase card image: gentle zoom on hover under the gradient overlay --- */
+.showcase-img {
+  transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.4s ease;
+}
+.hscroll-panel:hover .showcase-img {
+  transform: scale(1.06);
+  opacity: 0.5;
+}
+
 /* --- Horizontal showcase: native swipe by default, JS-pinned scrub on desktop ---
    Default (mobile / reduced-motion / no-JS) is a self-contained horizontal
    scroller, so it never pushes the page sideways. The .is-pinned class is added
@@ -276,6 +329,15 @@ html.lenis body {
   .flow-step {
     opacity: 1;
     transform: none;
+  }
+  .feature-card,
+  .feature-card:hover,
+  .feature-icon,
+  .feature-card:hover .feature-icon,
+  .showcase-img,
+  .hscroll-panel:hover .showcase-img {
+    transform: none;
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
   html {
     scroll-behavior: auto;
