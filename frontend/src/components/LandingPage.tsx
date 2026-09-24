@@ -5,8 +5,8 @@ import dynamic from 'next/dynamic';
 import { motion } from 'framer-motion';
 import {
   ArrowUpRight, Search, Bot, Mail, Reply, CalendarDays, FileSpreadsheet,
-  ShieldCheck, CheckCircle2, Sparkles, Globe, Zap, Layers,
-  Shield, RefreshCw, BarChart3, Terminal, Loader2, Lock,
+  ShieldCheck, CheckCircle2, Sparkles, Globe, Zap,
+  Terminal, Loader2, Lock,
 } from 'lucide-react';
 import { SmoothScroll } from './landing/SmoothScroll';
 
@@ -24,21 +24,16 @@ const STEPS = [
   { icon: CalendarDays, label: 'Convert', text: 'Monitor replies, detect meeting intent, share a Calendly link, and follow up automatically.' },
 ];
 
-const FEATURES = [
-  { icon: Search, title: 'AI lead discovery', text: 'Multi-region, multi-keyword prospecting powered by live Google search — no lists to buy.' },
-  { icon: ShieldCheck, title: 'Verified email extraction', text: 'Every address is classified valid, duplicate, or invalid and de-duplicated before it reaches you.' },
-  { icon: FileSpreadsheet, title: 'Google Sheets CRM', text: 'Your Sheet is the source of truth — every lead, status, reply, and next action lives there.' },
-  { icon: Sparkles, title: 'AI analysis & copy', text: 'Each prospect gets a grounded, personalized email generated from what actually matters on their site.' },
-  { icon: Mail, title: 'Gmail-native sending', text: 'Send from your own inbox over secure OAuth — your domain, your reputation, your relationships.' },
-  { icon: Shield, title: 'Sending-limit guardrails', text: 'Detects Gmail daily-limit bounces and auto-pauses the campaign before your account is at risk.' },
-  { icon: Reply, title: 'Reply monitoring', text: 'Your inbox is polled every 30 seconds, matching replies back to the exact lead and campaign.' },
-  { icon: CalendarDays, title: 'Meeting detection + Calendly', text: 'AI spots buying intent in a reply and sends a single-use Calendly link to book the call for you.' },
-  { icon: RefreshCw, title: 'Automated follow-ups', text: 'Quiet leads get up to three thoughtful nudges, starting two days after the first touch.' },
-  { icon: BarChart3, title: 'Open & click tracking', text: 'Signed tracking pixels and links show you who engaged — without leaking your data.' },
-  { icon: Layers, title: 'Pipeline orchestrator', text: 'Run the whole flow automatically or drive it stage-by-stage in manual mode. You decide.' },
-  { icon: Terminal, title: 'Realtime control room', text: 'Live progress over websockets with pause, resume, and stop on every stage of the run.' },
-  { icon: CheckCircle2, title: 'Test mode & QA', text: 'Dry-run a campaign end to end and preview real emails before a single one goes out.' },
-  { icon: Globe, title: 'Secure Google connection', text: 'Tokens refresh automatically and reconnect gracefully — no silent failures, no lost campaigns.' },
+// End-to-end pipeline told as a scroll-triggered slide deck. Every capability
+// from the old feature grid is folded into one of these six stages so the
+// section reads as one continuous run: initial setup → booked meeting.
+const JOURNEY = [
+  { icon: Globe, label: 'Connect', title: 'Point Relay at your market', text: 'Connect your Gmail over secure Google OAuth and tell Relay the countries, industries and keywords you sell into. That is the whole setup — no lists to import.', tags: ['Secure Google OAuth', 'Target countries & keywords', 'Test mode & QA'] },
+  { icon: Search, label: 'Discover', title: 'It finds and verifies real leads', text: 'Relay searches Google across your market, crawls the results and extracts business emails — each address classified valid, duplicate or invalid and de-duplicated before it ever reaches you.', tags: ['Live Google prospecting', 'Verified email extraction', 'Auto de-duplicated'] },
+  { icon: Sparkles, label: 'Understand', title: 'AI reads each site and writes the email', text: 'Every prospect gets a grounded, personal email generated from what actually matters on their own website — never a mail-merge template.', tags: ['Per-lead website analysis', 'Grounded AI copy', 'Drafted into your Sheet'] },
+  { icon: Mail, label: 'Reach out', title: 'Sends from your inbox, safely', text: 'Emails go out from your own Gmail with sending-limit guardrails that auto-pause before your account is ever at risk — and every open and click is tracked.', tags: ['Gmail-native sending', 'Sending-limit guardrails', 'Open & click tracking'] },
+  { icon: Reply, label: 'Convert', title: 'Replies become booked meetings', text: 'Your inbox is polled every 30 seconds. AI spots buying intent in a reply, drops in a single-use Calendly link, and nudges quiet leads with automated follow-ups.', tags: ['30s reply monitoring', 'Meeting detection + Calendly', '3× follow-up cadence'] },
+  { icon: FileSpreadsheet, label: 'Track', title: 'Everything lands in one Sheet', text: 'From the first search to the booked call, every lead, status, reply and next action lives in your Google Sheet — driven from a realtime control room you can pause or run hands-off.', tags: ['Google Sheets source of truth', 'Realtime control room', 'Auto or manual pipeline'] },
 ];
 
 const PRICING = [
@@ -190,27 +185,6 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
           });
         });
 
-        // --- Feature grid: staggered "steps" that batch-reveal as they enter view ---
-        const featureCards = q('[data-feature]');
-        if (featureCards.length) {
-          gsap.set(featureCards, { autoAlpha: 0, y: 44 });
-          ScrollTrigger.batch(featureCards, {
-            start: 'top 90%',
-            once: true,
-            onEnter: (batch) =>
-              gsap.to(batch, {
-                autoAlpha: 1,
-                y: 0,
-                duration: 0.7,
-                ease: 'power3.out',
-                stagger: 0.09,
-                overwrite: true,
-                // hand transform back to CSS so the hover lift works after entrance
-                onComplete: () => gsap.set(batch, { clearProps: 'transform' }),
-              }),
-          });
-        }
-
         // --- Count-ups: write into the number text node, keep the suffix sibling ---
         q('[data-count]').forEach((el) => {
           const node = el.firstChild;
@@ -307,6 +281,57 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
         return () => {
           section.classList.remove('is-pinned');
           gsap.set(track, { clearProps: 'transform' });
+        };
+      }, root);
+
+      // Journey slide deck — desktop + motion only: pin the stage and crossfade
+      // one stage-slide into the next as the user scrolls. Mobile / reduced-motion
+      // keep the plain stacked list defined in CSS.
+      mm.add('(prefers-reduced-motion: no-preference) and (min-width: 1024px)', () => {
+        const section = root.querySelector<HTMLElement>('[data-journey]');
+        const pin = root.querySelector<HTMLElement>('[data-journey-pin]');
+        const slides = gsap.utils.toArray<HTMLElement>(root.querySelectorAll('[data-journey-slide]'));
+        const railItems = gsap.utils.toArray<HTMLElement>(root.querySelectorAll('[data-journey-rail]'));
+        const bar = root.querySelector<HTMLElement>('[data-journey-progress]');
+        if (!section || !pin || slides.length < 2) return;
+
+        const n = slides.length;
+        section.classList.add('is-slides');
+        gsap.set(slides, { autoAlpha: 0, yPercent: 6 });
+        gsap.set(slides[0], { autoAlpha: 1, yPercent: 0 });
+
+        const setActive = (idx: number) => {
+          railItems.forEach((it, k) => it.classList.toggle('is-active', k === idx));
+        };
+        setActive(0);
+
+        const tl = gsap.timeline({
+          scrollTrigger: {
+            trigger: pin,
+            start: 'top top',
+            end: () => '+=' + Math.round((n - 1) * 0.85 * window.innerHeight),
+            pin: true,
+            scrub: 1,
+            anticipatePin: 1,
+            invalidateOnRefresh: true,
+            onUpdate: (self) => {
+              setActive(Math.min(n - 1, Math.round(self.progress * (n - 1))));
+              if (bar) gsap.set(bar, { scaleX: self.progress });
+            },
+          },
+        });
+        for (let i = 1; i < n; i++) {
+          tl.to(slides[i - 1], { autoAlpha: 0, yPercent: -6, duration: 0.6, ease: 'power2.inOut' })
+            .to(slides[i], { autoAlpha: 1, yPercent: 0, duration: 0.6, ease: 'power2.out' }, '<0.12');
+        }
+
+        return () => {
+          tl.scrollTrigger?.kill();
+          tl.kill();
+          section.classList.remove('is-slides');
+          railItems.forEach((it) => it.classList.remove('is-active'));
+          gsap.set(slides, { clearProps: 'all' });
+          if (bar) gsap.set(bar, { clearProps: 'transform' });
         };
       }, root);
       } catch {
@@ -623,35 +648,76 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
           </div>
         </div>
       </section>
-      {/* FEATURES */}
-      <section id="features" className="border-t border-[color:var(--relay-line)] bg-[#e9e8dc] py-24 lg:py-32">
-        <div className="mx-auto max-w-6xl px-5 sm:px-8">
+      {/* THE JOURNEY — scroll-triggered slide deck: initial setup → booked call.
+         Desktop pins the stage and crossfades slides; mobile stacks them. */}
+      <section id="features" data-journey className="journey border-t border-[color:var(--relay-line-dark)] bg-[#17221f] text-[#f4f1e9]">
+        <div data-journey-pin className="journey-pin mx-auto max-w-6xl px-5 sm:px-8">
           <div className="max-w-2xl">
-            <p className="text-sm font-medium uppercase tracking-widest text-[color:var(--relay-moss)]">
-              Everything included
+            <p className="text-sm font-medium uppercase tracking-widest text-[#9fbe80]">
+              Everything Relay does
             </p>
             <h2 data-split className="mt-3 text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
-              A complete outbound engine, not a pile of tools.
+              The whole engine, stage by stage.
             </h2>
-            <p data-reveal className="mt-4 text-[color:var(--relay-muted)]">
-              From the first Google search to the booked meeting, every step runs inside Relay and
-              writes back to your Sheet.
+            <p data-reveal className="mt-4 max-w-xl text-[color:var(--relay-muted-dark)]">
+              From an empty sheet to a booked call — six stages, one continuous run. Every stage feeds
+              the next and writes back to your Google Sheet.
             </p>
           </div>
 
-          <div className="mt-12 grid grid-cols-1 gap-px overflow-hidden rounded-2xl border border-[color:var(--relay-line)] bg-[color:var(--relay-line)] sm:grid-cols-2 lg:grid-cols-3">
-            {FEATURES.map((f, i) => (
-              <div key={f.title} data-feature className="feature-card group relative min-w-0 bg-[#f4f1e9] p-6">
-                <span className="feature-index absolute right-5 top-5 text-xs font-semibold tabular-nums">
-                  {String(i + 1).padStart(2, '0')}
-                </span>
-                <span className="feature-icon grid h-11 w-11 place-items-center rounded-xl bg-[#17221f] text-[#e8f1b5]">
-                  <f.icon className="h-5 w-5" />
-                </span>
-                <h3 className="mt-4 text-base font-semibold">{f.title}</h3>
-                <p className="mt-2 text-sm leading-relaxed text-[color:var(--relay-muted)]">{f.text}</p>
+          <div className="journey-grid mt-10">
+            <aside className="journey-rail">
+              <ol className="space-y-1">
+                {JOURNEY.map((s, i) => (
+                  <li key={s.label}>
+                    <div data-journey-rail className="journey-rail-item flex items-center gap-3 rounded-xl px-3 py-2">
+                      <span className="journey-rail-num text-sm font-semibold tabular-nums">
+                        {String(i + 1).padStart(2, '0')}
+                      </span>
+                      <span className="text-sm font-medium">{s.label}</span>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+              <div className="journey-rail-track mt-5">
+                <div data-journey-progress className="flow-bar-fill" />
               </div>
-            ))}
+            </aside>
+            <div className="journey-slides">
+              {JOURNEY.map((s, i) => (
+                <article
+                  key={s.label}
+                  data-journey-slide
+                  className="journey-slide rounded-3xl border border-[color:var(--relay-line-dark)] bg-[#0f1613] p-8 sm:p-10"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="grid h-14 w-14 place-items-center rounded-2xl bg-[#17221f] text-[#e8f1b5]">
+                      <s.icon className="h-7 w-7" />
+                    </span>
+                    <span className="text-xs font-semibold uppercase tracking-widest text-[#9fbe80]">
+                      {s.label}
+                    </span>
+                  </div>
+                  <p className="mt-6 text-6xl font-semibold tabular-nums tracking-tight sm:text-7xl">
+                    <span className="stat-num">{String(i + 1).padStart(2, '0')}</span>
+                    <span className="text-[color:var(--relay-muted)]"> / {String(JOURNEY.length).padStart(2, '0')}</span>
+                  </p>
+                  <h3 className="mt-4 text-2xl font-semibold leading-tight sm:text-3xl">{s.title}</h3>
+                  <p className="mt-3 max-w-xl leading-relaxed text-[color:var(--relay-muted-dark)]">{s.text}</p>
+                  <ul className="mt-6 flex flex-wrap gap-2">
+                    {s.tags.map((t) => (
+                      <li
+                        key={t}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--relay-line-dark)] bg-[#17221f] px-3 py-1 text-xs font-medium text-[color:var(--relay-muted-dark)]"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[#9fbe80]" />
+                        {t}
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              ))}
+            </div>
           </div>
         </div>
       </section>

@@ -207,48 +207,72 @@ html.lenis body {
   will-change: transform;
 }
 
-/* --- Feature grid: batch-revealed "steps" with interactive hover polish ---
-   Entrance (translate/opacity) is driven by GSAP ScrollTrigger.batch; transform
-   is cleared on complete so these hover transitions own it afterwards. */
-.feature-card {
-  transition:
-    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.4s ease,
-    background-color 0.4s ease,
-    color 0.4s ease;
+/* --- Journey: end-to-end stage deck. Mobile / reduced-motion stack the slides
+   as plain cards; JS adds .is-slides on desktop, turning the section into a
+   pinned crossfade deck driven by GSAP. --- */
+.journey-pin {
+  padding-block: 6rem;
 }
-.feature-card:hover {
-  transform: translateY(-6px);
-  z-index: 1;
-  background-color: var(--relay-ink);
-  color: var(--relay-cream);
-  box-shadow: 0 22px 48px -26px rgba(23, 34, 31, 0.6);
+.journey-grid {
+  display: grid;
+  gap: 2rem;
+  grid-template-columns: minmax(0, 1fr);
 }
-.feature-card:hover h3 {
-  color: var(--relay-cream);
+.journey-rail {
+  display: none;
 }
-.feature-card:hover p {
+.journey-slides {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.journey-rail-item {
   color: var(--relay-muted-dark);
+  opacity: 0.5;
+  transition: opacity 0.35s ease, background-color 0.35s ease, color 0.35s ease;
 }
-.feature-icon {
-  transition:
-    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.4s ease,
-    color 0.4s ease;
-}
-.feature-card:hover .feature-icon {
-  background-color: var(--relay-lime);
-  color: var(--relay-ink);
-  transform: scale(1.08) rotate(-3deg);
-}
-.feature-index {
-  color: var(--relay-muted);
-  opacity: 0.65;
-  transition: color 0.4s ease, opacity 0.4s ease;
-}
-.feature-card:hover .feature-index {
-  color: var(--relay-sage);
+.journey-rail-item.is-active {
   opacity: 1;
+  background-color: rgba(159, 190, 128, 0.12);
+  color: var(--relay-cream);
+}
+.journey-rail-num {
+  color: var(--relay-muted);
+  transition: color 0.35s ease;
+}
+.journey-rail-item.is-active .journey-rail-num {
+  color: var(--relay-lime);
+}
+.journey-rail-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(244, 241, 233, 0.14);
+  overflow: hidden;
+}
+@media (min-width: 1024px) {
+  .journey.is-slides .journey-pin {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding-block: clamp(3rem, 7vh, 6rem);
+  }
+  .journey.is-slides .journey-grid {
+    grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+    gap: 3.5rem;
+    align-items: center;
+  }
+  .journey.is-slides .journey-rail {
+    display: block;
+  }
+  .journey.is-slides .journey-slides {
+    position: relative;
+    min-height: 30rem;
+  }
+  .journey.is-slides .journey-slide {
+    position: absolute;
+    inset: 0;
+  }
 }
 
 /* --- Showcase card image: gentle zoom on hover under the gradient overlay --- */
@@ -330,14 +354,10 @@ html.lenis body {
     opacity: 1;
     transform: none;
   }
-  .feature-card,
-  .feature-card:hover,
-  .feature-icon,
-  .feature-card:hover .feature-icon,
   .showcase-img,
   .hscroll-panel:hover .showcase-img {
     transform: none;
-    transition: background-color 0.2s ease, color 0.2s ease;
+    transition: opacity 0.2s ease;
   }
   html {
     scroll-behavior: auto;
