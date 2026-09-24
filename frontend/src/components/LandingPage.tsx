@@ -297,6 +297,10 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
 
         const n = slides.length;
         section.classList.add('is-slides');
+        // Give the section a deterministic scroll runway. The stage itself is
+        // CSS-sticky, so no generated pin spacer can overlap the next section or
+        // become stale after fonts/canvas content changes the page layout.
+        section.style.setProperty('--journey-scroll', `${100 + (n - 1) * 85}vh`);
         gsap.set(slides, { autoAlpha: 0, yPercent: 6 });
         gsap.set(slides[0], { autoAlpha: 1, yPercent: 0 });
 
@@ -307,16 +311,10 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
 
         const tl = gsap.timeline({
           scrollTrigger: {
-            // Use the section as the scroll range and pin its inner stage. Pinning
-            // the trigger itself can leave ScrollTrigger with a zero/unstable
-            // range after its spacer is inserted (especially when Lenis refreshes).
             trigger: section,
             start: 'top top',
-            end: () => '+=' + Math.round((n - 1) * 0.85 * window.innerHeight),
-            pin,
-            pinSpacing: true,
+            end: 'bottom bottom',
             scrub: 1,
-            anticipatePin: 1,
             invalidateOnRefresh: true,
             onUpdate: (self) => {
               setActive(Math.min(n - 1, Math.round(self.progress * (n - 1))));
@@ -337,6 +335,7 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
           tl.scrollTrigger?.kill();
           tl.kill();
           section.classList.remove('is-slides');
+          section.style.removeProperty('--journey-scroll');
           railItems.forEach((it) => it.classList.remove('is-active'));
           gsap.set(slides, { clearProps: 'all' });
           if (bar) gsap.set(bar, { clearProps: 'transform' });

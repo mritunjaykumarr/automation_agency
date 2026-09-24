@@ -250,8 +250,15 @@ html.lenis body {
   overflow: hidden;
 }
 @media (min-width: 1024px) {
+  .journey.is-slides {
+    /* Overridden inline from the number of slides. This explicit runway keeps
+       the following section in normal flow and avoids GSAP pin-spacer gaps. */
+    min-height: var(--journey-scroll, 525vh);
+  }
   .journey.is-slides .journey-pin {
-    min-height: 100vh;
+    position: sticky;
+    top: 0;
+    height: 100vh;
     display: flex;
     flex-direction: column;
     justify-content: center;
