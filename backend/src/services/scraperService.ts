@@ -963,6 +963,7 @@ export async function runAdvancedScraper(
     console.error('Lead Discovery Engine run failed:', err);
     runState.progress.status = 'failed';
     io.to(userId).emit('scraper:progress', runState.progress);
+    io.to(userId).emit('scraper:error', { message: `Background scraper crashed: ${err.message}` });
   } finally {
     if (browser) await browser.close();
     activeRuns.delete(userId);
