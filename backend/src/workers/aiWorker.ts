@@ -1,5 +1,11 @@
 import { chromium, Browser, BrowserContext } from 'playwright';
-import { analyzeWebsite, generateEmailFromAnalysis } from '../services/aiEngine';
+import {
+  researchLead,
+  generateAndQaEmail,
+  serializeResearch,
+  deserializeResearch,
+} from '../services/outreachEngine';
+import { SERVICE_LABELS } from '../services/serviceKnowledge';
 import { getSheetLeads, updateSheetRowColumns } from '../services/googleSheetsService';
 import { io } from '../index';
 import { logger } from '../utils/logger';
@@ -143,13 +149,27 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
 
         const bName = lead.business_name || lead.company_name || 'Business';
         if (!scrapedText.trim()) scrapedText = `Business name: ${bName}. Website: ${lead.website || 'Unavailable'}.`;
-        const analysis = await analyzeWebsite(bName, lead.website, scrapedText);
+
+        const outreach = pipelineOrchestrator.getCampaignOutreachSettings(campaignId, userId);
+        const research = await researchLead(bName, lead.website, scrapedText, {
+          userId,
+          country: lead.country,
+          selectedServices: outreach.selectedServices,
+          autoRecommend: outreach.autoRecommend,
+          researchDepth: outreach.researchDepth,
+        });
         const now = new Date().toISOString();
 
-        // Update AI Analysis Status (K) to Completed, store analysis in Column AL, and update timestamp (AI)
+        // Store the full serialized research profile in Column AL so the Email
+        // Generation stage can reuse it without re-researching (idempotency).
+        const recLabel =
+          research.recommendedService !== 'none' ? SERVICE_LABELS[research.recommendedService] : 'No strong opportunity';
+        const summaryLine = `[Opportunity: ${recLabel}] ${research.opportunity || research.serviceReason}`;
+
         await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [
           { range: 'K', values: [['Completed']] },
-          { range: 'AL', values: [[analysis]] },
+          { range: 'AL', values: [[serializeResearch(research)]] },
+          { range: 'AH', values: [[summaryLine]] },
           { range: 'AI', values: [[now]] },
         ]);
 
@@ -235,10 +255,14 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
       (l) =>
         l.email &&
         l.email !== 'N/A' &&
+        // Terminal states are skipped for idempotency. 'Manual Review' means the
+        // pipeline deliberately produced no send-ready email (no opportunity or
+        // failed QA) — do not regenerate unless explicitly reset to Pending.
+        l.email_generation_status !== 'Ready' &&
+        l.email_generation_status !== 'Manual Review' &&
         (l.email_generation_status === 'Pending' ||
           l.email_generation_status === 'Failed' ||
-          !l.generated_email_subject ||
-          !l.generated_email_body)
+          !l.email_generation_status)
     );
 
     if (!pendingLeads || pendingLeads.length === 0) {
@@ -283,16 +307,46 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
       ]);
 
       try {
-        const bName = lead.business_name || lead.company_name || 'Business';
-        const analysis = lead.ai_analysis || '';
-        const emailContent = await generateEmailFromAnalysis(bName, lead.website, analysis, lead.id);
+        const research = deserializeResearch(lead.ai_analysis || '');
+
+        // No research profile => AI Analysis hasn't run for this lead. Skip
+        // rather than fabricate an email from nothing.
+        if (!research) {
+          await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [
+            { range: 'L', values: [['Failed']] },
+            { range: 'AH', values: [['Generation skipped: run AI Analysis first (no research profile).']] },
+          ]);
+          continue;
+        }
+
+        const emailContent = await generateAndQaEmail(research, {
+          userId,
+          campaignId,
+          rowIndex: lead.sheet_row_index,
+          contactName: lead.contact_name,
+        });
         const now = new Date().toISOString();
+
+        // Emails that found no strong opportunity, or failed QA, are held for
+        // manual review instead of being marked send-ready.
+        if (!emailContent.body || emailContent.qualityStatus === 'MANUAL_REVIEW') {
+          await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [
+            { range: 'L', values: [['Manual Review']] },
+            { range: 'AJ', values: [[emailContent.subject]] },
+            { range: 'AK', values: [[emailContent.body]] },
+            { range: 'AH', values: [[`QA: ${emailContent.qualityStatus} — ${emailContent.qualityReason}`]] },
+            { range: 'AI', values: [[now]] },
+          ]);
+          completedCount++;
+          continue;
+        }
 
         // Update Email Generation Status (L) to Ready, write Subject (AJ) and Body (AK)
         await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [
           { range: 'L', values: [['Ready']] },
           { range: 'AJ', values: [[emailContent.subject]] },
           { range: 'AK', values: [[emailContent.body]] },
+          { range: 'AH', values: [[`QA: ${emailContent.qualityStatus} — ${emailContent.qualityReason}`]] },
           { range: 'AI', values: [[now]] },
         ]);
 

@@ -5,7 +5,15 @@ import { deliveryQueue } from './deliveryQueue';
 import { getSheetLeads, invalidateSheetCache } from './googleSheetsService';
 import { accountSendingTracker } from './accountSendingTracker';
 
+import { ServiceKey } from './serviceKnowledge';
+
 export type AutomationMode = 'automatic' | 'manual';
+
+export interface CampaignOutreachSettings {
+  selectedServices: ServiceKey[];
+  autoRecommend: boolean;
+  researchDepth: 'standard' | 'deep';
+}
 
 export interface StageState {
   campaignId: string;
@@ -26,6 +34,46 @@ class PipelineOrchestrator {
   private campaignModes = new Map<string, AutomationMode>();
   // Active stage states
   private stageStates = new Map<string, StageState>();
+  // Per-campaign outreach settings (selected services, auto-recommend, depth)
+  private campaignOutreach = new Map<string, CampaignOutreachSettings>();
+  // Per-user default outreach settings, captured at "Start Workflow" time before
+  // the campaign sheet (and its id) exists.
+  private userOutreachDefaults = new Map<string, CampaignOutreachSettings>();
+
+  /** Stores the user's chosen service directions from the Start Workflow modal. */
+  public setUserOutreachDefaults(userId: string, settings: CampaignOutreachSettings) {
+    this.userOutreachDefaults.set(userId, settings);
+    logger.info(
+      `[PipelineOrchestrator] User ${userId} outreach defaults: services=[${settings.selectedServices.join(
+        ', '
+      )}] auto=${settings.autoRecommend} depth=${settings.researchDepth}`
+    );
+  }
+
+  /** Stores the service-selection settings chosen when starting a workflow. */
+  public setCampaignOutreachSettings(campaignId: string, settings: CampaignOutreachSettings) {
+    this.campaignOutreach.set(campaignId, settings);
+    logger.info(
+      `[PipelineOrchestrator] Campaign ${campaignId} outreach settings: services=[${settings.selectedServices.join(
+        ', '
+      )}] auto=${settings.autoRecommend} depth=${settings.researchDepth}`
+    );
+  }
+
+  /**
+   * Returns outreach settings for a campaign. Precedence: explicit per-campaign
+   * setting → the user's Start-Workflow default → auto-recommend everything.
+   */
+  public getCampaignOutreachSettings(campaignId: string, userId?: string): CampaignOutreachSettings {
+    return (
+      this.campaignOutreach.get(campaignId) ||
+      (userId ? this.userOutreachDefaults.get(userId) : undefined) || {
+        selectedServices: [],
+        autoRecommend: true,
+        researchDepth: 'standard',
+      }
+    );
+  }
 
   /**
    * Sets automation mode for a user

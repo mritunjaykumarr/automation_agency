@@ -7,6 +7,7 @@ import { motion } from 'framer-motion';
 import { Play, BarChart3, LogOut, Sparkles, Database, Shield, ShieldCheck, Loader2, StopCircle, Clock, Pause, RefreshCw, Globe, Search, Layers, FileSpreadsheet, CheckCircle2, AlertTriangle, Copy, X, MapPin, Terminal, Zap, ArrowUpRight, Bot, Mail, Reply, CalendarDays } from 'lucide-react';
 import { socket } from '../lib/socket';
 import { CollectedData } from '../components/CollectedData';
+import { CountryFlag } from '../components/CountryFlag';
 import { TestModeTab } from '../components/TestModeTab';
 import { LandingPage } from '../components/LandingPage';
 
@@ -67,6 +68,9 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<'scraper' | 'campaigns' | 'test-mode'>('scraper');
   const [showRegionModal, setShowRegionModal] = useState(false);
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set(['United Kingdom', 'United States', 'Canada']));
+  const [selectedServices, setSelectedServices] = useState<Set<string>>(new Set());
+  const [autoRecommend, setAutoRecommend] = useState<boolean>(true);
+  const [researchDepth, setResearchDepth] = useState<'standard' | 'deep'>('standard');
   const [keywordsInput, setKeywordsInput] = useState<string>('Toy Store, Dentist, Plumber');
   const [logs, setLogs] = useState<string[]>([]);
   const logsEndRef = useRef<HTMLDivElement>(null);
@@ -88,6 +92,17 @@ export default function Home() {
     { key: 'United States', label: 'United States', flag: '🇺🇸', shortLabel: 'USA' },
     { key: 'United Kingdom', label: 'United Kingdom', flag: '🇬🇧', shortLabel: 'UK' },
     { key: 'Canada', label: 'Canada', flag: '🇨🇦', shortLabel: 'CA' },
+  ];
+
+  // Services offered — chosen in the Start Workflow modal to focus outreach.
+  const SERVICES = [
+    { key: 'website_development', label: 'Website Development' },
+    { key: 'seo', label: 'SEO' },
+    { key: 'mobile_app', label: 'Mobile App Development' },
+    { key: 'virtual_assistant', label: 'Virtual Assistant' },
+    { key: 'rpo_staffing', label: 'RPO / Staffing' },
+    { key: 'content_writing', label: 'Content Writing' },
+    { key: 'digital_marketing', label: 'Digital Marketing' },
   ];
 
   // Sync scraper state on mount and join socket room
@@ -206,6 +221,18 @@ export default function Home() {
     });
   };
 
+  const toggleService = (key: string) => {
+    setSelectedServices(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  };
+
   const startWorkflow = async () => {
     if (scraper.status === 'running' || scraper.status === 'paused') return;
     // Show region selection modal first
@@ -219,8 +246,15 @@ export default function Home() {
     setTriggerLoading(true);
     const keywords = keywordsInput.split(',').map(k => k.trim()).filter(Boolean);
     const countries = Array.from(selectedRegions);
-    
-    const ok = await sendAction('start', { keywords, countries });
+    const services = Array.from(selectedServices);
+
+    const ok = await sendAction('start', {
+      keywords,
+      countries,
+      selectedServices: services,
+      autoRecommend: autoRecommend || services.length === 0,
+      researchDepth,
+    });
     if (ok) {
       setScraper(prev => ({ ...prev, status: 'running' }));
     }
@@ -422,7 +456,7 @@ export default function Home() {
                   <div className="flex flex-wrap gap-2">
                     {REGIONS.filter(r => selectedRegions.has(r.key)).map(r => (
                       <span key={r.key} className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-violet-500/10 border border-violet-500/30 rounded-lg text-xs text-violet-300 font-medium">
-                        <span>{r.flag}</span> {r.shortLabel}
+                        <CountryFlag country={r.key} width={20} /> {r.shortLabel}
                       </span>
                     ))}
                     {selectedRegions.size === 0 && (
@@ -767,7 +801,7 @@ export default function Home() {
             initial={{ opacity: 0, scale: 0.9, y: 20 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={{ duration: 0.3, ease: 'easeOut' }}
-            className="relative w-full max-w-md mx-4 p-8 rounded-2xl border border-zinc-700/60 bg-zinc-900/95 backdrop-blur-xl shadow-2xl shadow-violet-500/10"
+            className="relative w-full max-w-md mx-4 p-8 rounded-2xl border border-zinc-700/60 bg-zinc-900/95 backdrop-blur-xl shadow-2xl shadow-violet-500/10 max-h-[90vh] overflow-y-auto"
           >
             {/* Close button */}
             <button
@@ -782,8 +816,8 @@ export default function Home() {
               <div className="inline-flex items-center justify-center p-3 rounded-xl bg-violet-500/10 border border-violet-500/20 mb-3">
                 <Globe className="h-6 w-6 text-violet-400" />
               </div>
-              <h3 className="text-xl font-bold text-white">Select Target Regions</h3>
-              <p className="text-xs text-zinc-500 mt-1">Choose which regions to scrape for leads</p>
+              <h3 className="text-xl font-bold text-white">Start Workflow</h3>
+              <p className="text-xs text-zinc-500 mt-1">Choose regions and the services to focus outreach on</p>
             </div>
 
             {/* Region Cards */}
@@ -801,7 +835,7 @@ export default function Home() {
                         : 'border-zinc-800 bg-zinc-950/40 hover:border-zinc-700'
                     }`}
                   >
-                    <span className="text-3xl">{region.flag}</span>
+                    <CountryFlag country={region.key} width={40} />
                     <div className="flex-1 text-left">
                       <span className={`text-sm font-bold ${
                         isSelected ? 'text-white' : 'text-zinc-400'
@@ -820,7 +854,77 @@ export default function Home() {
               })}
             </div>
 
-            {/* Error message */}
+            {/* Service Focus */}
+            <div className="mb-6">
+              <h4 className="text-sm font-bold text-white">Which services should we pitch?</h4>
+              <p className="text-xs text-zinc-500 mt-1 mb-3">
+                Pick the services to focus outreach on. Leave all unchecked to let AI recommend the best fit per lead.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {SERVICES.map(service => {
+                  const isSelected = selectedServices.has(service.key);
+                  return (
+                    <button
+                      key={service.key}
+                      type="button"
+                      onClick={() => toggleService(service.key)}
+                      className={`flex items-center gap-2 px-3 py-2.5 rounded-lg border-2 text-left transition-all cursor-pointer ${
+                        isSelected
+                          ? 'border-violet-500/60 bg-violet-500/10'
+                          : 'border-zinc-800 bg-zinc-950/40 hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className={`h-4 w-4 rounded border-2 flex items-center justify-center flex-shrink-0 transition-all ${
+                        isSelected ? 'border-violet-500 bg-violet-500' : 'border-zinc-700'
+                      }`}>
+                        {isSelected && <CheckCircle2 className="h-2.5 w-2.5 text-white" />}
+                      </div>
+                      <span className={`text-xs font-semibold ${isSelected ? 'text-white' : 'text-zinc-400'}`}>
+                        {service.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Let AI recommend toggle */}
+              <button
+                type="button"
+                onClick={() => setAutoRecommend(v => !v)}
+                className="w-full flex items-center gap-2 mt-3 px-3 py-2.5 rounded-lg border border-zinc-800 bg-zinc-950/40 hover:border-zinc-700 transition-all cursor-pointer"
+              >
+                <div className={`h-4 w-4 rounded border-2 flex items-center justify-center flex-shrink-0 transition-all ${
+                  autoRecommend ? 'border-violet-500 bg-violet-500' : 'border-zinc-700'
+                }`}>
+                  {autoRecommend && <CheckCircle2 className="h-2.5 w-2.5 text-white" />}
+                </div>
+                <span className="text-xs font-semibold text-zinc-300 text-left flex-1">
+                  Let AI recommend the best service per lead
+                </span>
+              </button>
+
+              {/* Research depth */}
+              <div className="mt-3">
+                <p className="text-[11px] font-semibold text-zinc-500 mb-2">Research Depth</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['standard', 'deep'] as const).map(depth => (
+                    <button
+                      key={depth}
+                      type="button"
+                      onClick={() => setResearchDepth(depth)}
+                      className={`px-3 py-2 rounded-lg border-2 text-xs font-semibold capitalize transition-all cursor-pointer ${
+                        researchDepth === depth
+                          ? 'border-violet-500/60 bg-violet-500/10 text-white'
+                          : 'border-zinc-800 bg-zinc-950/40 text-zinc-400 hover:border-zinc-700'
+                      }`}
+                    >
+                      {depth}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             {selectedRegions.size === 0 && (
               <div className="flex items-center gap-2 px-3 py-2 mb-4 rounded-lg bg-red-950/40 border border-red-900/30">
                 <AlertTriangle className="h-3.5 w-3.5 text-red-400" />

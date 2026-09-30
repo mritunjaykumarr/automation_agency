@@ -5,6 +5,7 @@ import {
   getCampaignLeads,
   updateCampaignMode,
   runAIAnalysis,
+  setOutreachSettings,
   generateEmails,
   runEmailCampaign,
   checkReplies,
@@ -31,6 +32,9 @@ router.get('/', getCampaigns as any);
 router.get('/:id', getCampaignById as any);
 router.get('/:id/leads', getCampaignLeads as any);
 router.put('/:id/mode', updateCampaignMode as any);
+
+// Workflow service selection (research directions)
+router.post('/:id/outreach-settings', setOutreachSettings as any);
 
 // Manual stage execution
 router.post('/:id/analyze', runAIAnalysis as any);

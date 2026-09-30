@@ -2,6 +2,8 @@ import { Response } from 'express';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { runAdvancedScraper, activeRuns } from '../services/scraperService';
 import { COUNTRY_MAP } from '../services/dorkGenerator';
+import { pipelineOrchestrator } from '../services/pipelineOrchestrator';
+import { isServiceKey } from '../services/serviceKnowledge';
 
 const DEFAULT_KEYWORDS = ['Toy Store', 'Dentist', 'Plumber', 'Lawyer', 'Marketing Agency'];
 const DEFAULT_COUNTRIES = ['United Kingdom', 'United States', 'Canada'];
@@ -40,6 +42,24 @@ export async function triggerScraping(req: AuthenticatedRequest, res: Response) 
 
   const maxPages = typeof req.body.maxPages === 'number' ? Math.min(10, Math.max(1, Math.floor(req.body.maxPages))) : 3;
   const concurrency = typeof req.body.concurrency === 'number' ? Math.min(5, Math.max(1, Math.floor(req.body.concurrency))) : 3;
+
+  // Capture the outreach service directions chosen in the Start Workflow modal.
+  // The campaign sheet (and its id) does not exist yet, so persist these as the
+  // user's defaults; they attach to the campaign created by this scraping run.
+  const selectedServices = Array.isArray(req.body.selectedServices)
+    ? req.body.selectedServices.filter(isServiceKey)
+    : [];
+  const autoRecommend =
+    typeof req.body.autoRecommend === 'boolean'
+      ? req.body.autoRecommend
+      : selectedServices.length === 0;
+  const researchDepth = req.body.researchDepth === 'deep' ? 'deep' : 'standard';
+
+  pipelineOrchestrator.setUserOutreachDefaults(userId, {
+    selectedServices,
+    autoRecommend,
+    researchDepth,
+  });
 
   try {
     // Start background scraper

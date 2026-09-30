@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAuthStore } from '../store/authStore';
+import { CountryFlag } from './CountryFlag';
 import {
   X,
   Search,
@@ -337,7 +338,7 @@ const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:500
                         <div className="flex items-center gap-1 mt-1.5">
                           {lead.country && (
                             <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400 bg-zinc-900 px-1.5 py-0.5 rounded border border-zinc-800">
-                              <MapPin className="h-2.5 w-2.5" /> {lead.country}
+                              <CountryFlag country={lead.country} width={20} showName />
                             </span>
                           )}
                         </div>

@@ -4,6 +4,7 @@ import { getCampaignSheets, getSheetLeads, invalidateSheetCache } from '../servi
 import { deliveryQueue } from '../services/deliveryQueue';
 import { pipelineOrchestrator, AutomationMode } from '../services/pipelineOrchestrator';
 import { GmailMonitor } from '../workers/gmailMonitor';
+import { isServiceKey } from '../services/serviceKnowledge';
 import { logger } from '../utils/logger';
 
 export const getCampaigns = async (req: Request, res: Response) => {
@@ -152,12 +153,51 @@ export const updateCampaignMode = async (req: Request, res: Response) => {
   });
 };
 
+/**
+ * Persists the service-selection settings chosen in the "Start Workflow" modal.
+ * These are research directions, not mandatory pitches.
+ */
+export const setOutreachSettings = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  const { selectedServices, autoRecommend, researchDepth } = req.body || {};
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  const services: string[] = Array.isArray(selectedServices)
+    ? selectedServices.filter((s) => isServiceKey(s))
+    : [];
+
+  pipelineOrchestrator.setCampaignOutreachSettings(id, {
+    selectedServices: services as any,
+    autoRecommend: autoRecommend !== false,
+    researchDepth: researchDepth === 'deep' ? 'deep' : 'standard',
+  });
+
+  res.json({
+    message: 'Outreach settings saved',
+    settings: pipelineOrchestrator.getCampaignOutreachSettings(id),
+  });
+};
+
 export const runAIAnalysis = async (req: Request, res: Response) => {
   const userId = (req as any).user?.id as string;
   const id = (req.params.id || '') as string;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
+    // Allow the workflow-start payload to set service directions in one call.
+    const { selectedServices, autoRecommend, researchDepth } = req.body || {};
+    if (selectedServices !== undefined || autoRecommend !== undefined || researchDepth !== undefined) {
+      const services: string[] = Array.isArray(selectedServices)
+        ? selectedServices.filter((s: string) => isServiceKey(s))
+        : [];
+      pipelineOrchestrator.setCampaignOutreachSettings(id, {
+        selectedServices: services as any,
+        autoRecommend: autoRecommend !== false,
+        researchDepth: researchDepth === 'deep' ? 'deep' : 'standard',
+      });
+    }
+
     runAIAnalysisForCampaign(id, userId);
     res.json({ message: 'AI Analysis started for pending leads' });
   } catch (error: any) {
