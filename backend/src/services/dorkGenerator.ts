@@ -49,23 +49,25 @@ export function generateDorkQueries(keyword: string, country: string): string[] 
   const plural = getPlural(keyword);
 
   const queries: string[] = [
-    // 1. Direct business search — surfaces local businesses
+    // 1. Plain-language business discovery — the broadest nets. These are NOT
+    //    coupled to email/contact keywords, so businesses are discovered first
+    //    and contact extraction happens later during the crawl.
     `${plural} in ${countryName}`,
-    `"${keyword}" company ${suffix}`,
+    `${plural} ${countryName}`,
+    `best ${plural} in ${countryName}`,
+    `local ${plural} ${countryName}`,
+    `${keyword} company ${suffix}`,
 
     // 2. TLD-scoped search — limits to country-specific websites
     `site:${tld} "${keyword}"`,
-    `site:${tld} "${keyword}" contact`,
+    `site:${tld} ${plural}`,
 
-    // 3. Contact page targeting — finds pages with actual contact info
+    // 3. Contact / about page targeting — finds pages with actual contact info
     `"${keyword}" "contact us" ${suffix}`,
-    `"${keyword}" "email" "phone" ${suffix}`,
+    `"${keyword}" "about us" ${suffix}`,
 
     // 4. Business directory avoidance — target actual company sites
-    `"${keyword}" ${suffix} -site:yelp.com -site:yellowpages.com -site:facebook.com`,
-
-    // 5. About/company page targeting
-    `"${keyword}" "about us" ${suffix}`,
+    `${keyword} ${suffix} -site:yelp.com -site:yellowpages.com -site:facebook.com`,
   ];
 
   // Return unique, trimmed queries

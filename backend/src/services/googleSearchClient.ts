@@ -9,7 +9,8 @@ export async function searchSerperAPI(
   query: string,
   maxPages: number,
   countryCode: string = 'us',
-  onLog?: (msg: string) => void
+  onLog?: (msg: string) => void,
+  resultsPerPageOverride?: number
 ): Promise<{ url: string; pageNumber: number }[]> {
   const apiKey = process.env.SERPER_API_KEY;
 
@@ -18,10 +19,17 @@ export async function searchSerperAPI(
   }
 
   const searchResults: { url: string; pageNumber: number }[] = [];
-  const resultsPerPage = 10;
+  // Serper accepts num up to 100. Requesting more per page means far more candidate
+  // domains per query. Note: Serper bills num>10 at ~2 credits/request (not 1), so
+  // 20 results ≈ the cost of two paged requests but with lower latency.
+  const resultsPerPage = Math.min(
+    100,
+    Math.max(10, resultsPerPageOverride || Number(process.env.SERPER_RESULTS_PER_PAGE) || 20)
+  );
 
   for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
-    const gl = countryCode.toLowerCase() === 'gb' ? 'uk' : countryCode.toLowerCase();
+    // Use the ISO 3166-1 alpha-2 code Google expects ('gb' for the UK, not 'uk').
+    const gl = countryCode.toLowerCase();
 
     try {
       const msg = `[Serper] API Request: "${query}" (page=${pageNum})`;

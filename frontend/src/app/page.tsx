@@ -31,6 +31,17 @@ interface ScraperState {
   progressPercent: number;
   estimatedTimeRemaining: string;
   googleSheetUrl?: string;
+  // Diagnostics funnel (business discovery vs email discovery)
+  searchResultsFound?: number;
+  businessesDiscovered?: number;
+  pagesCrawled?: number;
+  businessesWithEmail?: number;
+  businessesWithoutEmail?: number;
+  rawEmailsFound?: number;
+  phoneNumbersFound?: number;
+  finalBusinessLeads?: number;
+  contactableLeads?: number;
+  failedWebsites?: number;
 }
 
 
@@ -613,6 +624,38 @@ export default function Home() {
                   <span className="text-[9px] text-zinc-500 uppercase font-semibold flex items-center gap-1"><AlertTriangle className="h-3 w-3 text-red-500" /> Invalid</span>
                   <span className="text-base font-bold text-red-500 mt-1 block">{scraper.invalidEmailsCount}</span>
                 </div>
+              </div>
+
+              {/* Diagnostics funnel — makes it obvious WHERE leads are lost
+                  (search → businesses → crawl → pages → emails → contactable). */}
+              <div className="p-4 bg-zinc-950/30 border border-zinc-900 rounded-xl">
+                <div className="flex items-center gap-1.5 mb-3">
+                  <Layers className="h-3.5 w-3.5 text-violet-400" />
+                  <span className="text-[10px] font-bold text-zinc-300 uppercase tracking-wider">Scraper Funnel</span>
+                </div>
+                <div className="space-y-1.5">
+                  {[
+                    { label: 'Search results', value: scraper.searchResultsFound ?? 0, color: 'text-sky-400' },
+                    { label: 'Businesses discovered', value: scraper.businessesDiscovered ?? 0, color: 'text-sky-300' },
+                    { label: 'Websites crawled', value: scraper.websitesCrawled ?? 0, color: 'text-violet-300' },
+                    { label: 'Pages crawled', value: scraper.pagesCrawled ?? 0, color: 'text-violet-200' },
+                    { label: 'Raw emails found', value: scraper.rawEmailsFound ?? scraper.emailsFound ?? 0, color: 'text-amber-300' },
+                    { label: 'Business leads saved', value: scraper.finalBusinessLeads ?? 0, color: 'text-emerald-300' },
+                    { label: '— with email', value: scraper.businessesWithEmail ?? 0, color: 'text-emerald-400' },
+                    { label: '— without email', value: scraper.businessesWithoutEmail ?? 0, color: 'text-zinc-400' },
+                    { label: 'Phone numbers found', value: scraper.phoneNumbersFound ?? 0, color: 'text-teal-300' },
+                    { label: 'Contactable leads', value: scraper.contactableLeads ?? 0, color: 'text-emerald-400' },
+                    { label: 'Failed websites', value: scraper.failedWebsites ?? 0, color: 'text-red-400' },
+                  ].map((row) => (
+                    <div key={row.label} className="flex items-center justify-between text-[10px]">
+                      <span className={`${row.label.startsWith('—') ? 'text-zinc-500 pl-3' : 'text-zinc-400'}`}>{row.label}</span>
+                      <span className={`font-mono font-bold ${row.color}`}>{row.value}</span>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-3 pt-2 border-t border-zinc-900 text-[9px] text-zinc-600 leading-relaxed">
+                  A business is saved even when no email is found. Emails are only stored when discovered from a public source — never guessed.
+                </p>
               </div>
 
               {scraper.googleSheetUrl && (

@@ -9,7 +9,8 @@
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "lint": "eslint src/**/*.ts",
     "format": "prettier --write src/**/*.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "ts-node --transpile-only src/tests/test_scraper_extraction.ts",
+    "test:scraper": "ts-node --transpile-only src/tests/test_scraper_extraction.ts"
   },
   "keywords": [],
   "author": "",

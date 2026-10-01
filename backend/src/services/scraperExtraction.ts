@@ -3,7 +3,7 @@
  * the rules easy to exercise without having to visit a live website.
  */
 
-export type EmailSource = 'mailto' | 'visible-text' | 'obfuscated';
+export type EmailSource = 'mailto' | 'visible-text' | 'obfuscated' | 'jsonld' | 'html';
 
 export interface EmailCandidate {
   email: string;
@@ -159,23 +159,128 @@ export function normaliseEmail(value: string): string | null {
   const [localPart, domain] = email.split('@');
   if (!localPart || !domain || localPart.length > 64 || domain.length > 253) return null;
   if (NO_REPLY_PATTERN.test(localPart) || isIgnoredWebsite(domain)) return null;
+  // Reject asset filenames that look like emails (e.g. "icon@2x.png",
+  // "sprite@3x.svg") — common when scanning raw HTML for retina image sources.
+  if (
+    /\.(png|jpe?g|gif|webp|svg|bmp|ico|css|js|mjs|json|woff2?|ttf|otf|eot|pdf|zip|gz|map|webmanifest)$/i.test(
+      domain,
+    )
+  ) {
+    return null;
+  }
   return email;
 }
 
+// "at" / "dot" separator tokens for obfuscated addresses. We deliberately do NOT
+// accept the bare words "at"/"dot" on their own (which corrupt ordinary prose like
+// "meet us at the office"); an obfuscated address must use a bracketed/underscored
+// token, or the spaced words together forming a full local@domain.tld shape.
+const AT_TOKEN = String.raw`\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\}|\s+at\s+|_at_`;
+const DOT_TOKEN = String.raw`\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\}|\s+dot\s+|_dot_`;
+// The domain half must contain at least one obfuscated DOT token. It captures the
+// full multi-part domain (e.g. "company [dot] co [dot] uk") by greedily consuming
+// every "<label> DOT <label>" segment. A bare "." is intentionally excluded — real
+// addresses with literal dots are already captured by the direct pattern, so this
+// branch only fires on genuine obfuscation.
+const OBFUSCATED_EMAIL = new RegExp(
+  String.raw`([a-z0-9._%+-]+)\s*(?:${AT_TOKEN})\s*` +
+    String.raw`([a-z0-9-]+(?:\s*(?:${DOT_TOKEN})\s*[a-z0-9-]+)+)`,
+  'gi',
+);
+const DOT_TOKEN_GLOBAL = new RegExp(String.raw`\s*(?:${DOT_TOKEN})\s*`, 'gi');
+
 export function extractEmailsFromText(text: string): string[] {
   const emails = new Set<string>();
-  // Normalize readable obfuscation before matching. This preserves multi-part
-  // domains such as "company [dot] co [dot] uk".
-  const deobfuscatedText = text
-    .replace(/\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\}|_at_|at)\s*/gi, '@')
-    .replace(/\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\}|_dot_|dot)\s*/gi, '.');
+
+  // 1) Direct addresses in the raw text — no global mangling of the source text.
   const directPattern = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,63}/gi;
-  for (const match of deobfuscatedText.matchAll(directPattern)) {
+  for (const match of text.matchAll(directPattern)) {
     const email = normaliseEmail(match[0]);
     if (email) emails.add(email);
   }
 
+  // 2) Structurally obfuscated addresses only. The whole local@domain.tld shape
+  //    (with at/dot tokens) must be present, so plain prose is never converted.
+  for (const match of text.matchAll(OBFUSCATED_EMAIL)) {
+    const local = match[1];
+    const domainRaw = match[2];
+    if (!local || !domainRaw) continue;
+    const domain = domainRaw.replace(DOT_TOKEN_GLOBAL, '.').replace(/\s+/g, '');
+    const email = normaliseEmail(`${local}@${domain}`);
+    if (email) emails.add(email);
+  }
+
   return [...emails];
+}
+
+/** Recursively collect any `email`-keyed string values from parsed JSON-LD. */
+function collectJsonLdEmails(value: unknown, out: Set<string>): void {
+  if (Array.isArray(value)) {
+    for (const item of value) collectJsonLdEmails(item, out);
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      if (/email/i.test(key)) {
+        for (const candidate of Array.isArray(nested) ? nested : [nested]) {
+          if (typeof candidate === 'string') {
+            const email = normaliseEmail(candidate.replace(/^mailto:/i, ''));
+            if (email) out.add(email);
+          }
+        }
+      } else {
+        collectJsonLdEmails(nested, out);
+      }
+    }
+  }
+}
+
+/** Extract emails declared in JSON-LD / schema.org structured data. */
+export function emailsFromJsonLd(jsonLdScripts: string[]): string[] {
+  const out = new Set<string>();
+  for (const script of jsonLdScripts) {
+    try {
+      collectJsonLdEmails(JSON.parse(script), out);
+    } catch {
+      // Invalid JSON-LD is common; other extraction sources cover it.
+    }
+  }
+  return [...out];
+}
+
+/**
+ * Extract emails from a raw HTML string without a live browser: mailto hrefs,
+ * JSON-LD structured data, and the visible text left after stripping tags.
+ * Used by the HTTP-first fetch path before falling back to Playwright.
+ */
+export function extractEmailsFromHtml(html: string): string[] {
+  const out = new Set<string>();
+
+  // mailto: links anywhere in the markup (highest-confidence source).
+  for (const match of html.matchAll(/mailto:([^"'\s>?&]+)/gi)) {
+    const email = normaliseEmail(match[1] || '');
+    if (email) out.add(email);
+  }
+
+  // JSON-LD blocks.
+  for (const match of html.matchAll(
+    /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
+  )) {
+    try {
+      collectJsonLdEmails(JSON.parse(match[1] || ''), out);
+    } catch {
+      // ignore malformed structured data
+    }
+  }
+
+  // Remaining visible text after removing scripts/styles/tags.
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ');
+  for (const email of extractEmailsFromText(text)) out.add(email);
+
+  return [...out];
 }
 
 /** Decode Cloudflare's public email-protection attribute when a site uses it. */
@@ -370,6 +475,123 @@ export function chooseCompanyName(values: Array<string | null | undefined>): str
     if (name) return name;
   }
   return null;
+}
+
+export interface HtmlSignals {
+  title: string;
+  visibleText: string;
+  htmlSource: string;
+  canonicalHref: string | null;
+  jsonLdScripts: string[];
+  ogSiteName: string | null;
+  applicationName: string | null;
+  itempropName: string | null;
+  mailtoHrefs: string[];
+  telHrefs: string[];
+  cloudflareEmails: string[];
+  links: Array<{ href: string; text: string }>;
+}
+
+function metaContent(html: string, attr: string, value: string): string | null {
+  const pattern = new RegExp(
+    `<meta[^>]*${attr}=["']${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*content=["']([^"']*)["']`,
+    'i',
+  );
+  const alt = new RegExp(
+    `<meta[^>]*content=["']([^"']*)["'][^>]*${attr}=["']${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`,
+    'i',
+  );
+  return html.match(pattern)?.[1] ?? html.match(alt)?.[1] ?? null;
+}
+
+function resolveHref(href: string, baseUrl: string): string | null {
+  try {
+    return new URL(href, baseUrl).toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse contact-relevant signals from a raw HTML string (no browser).
+ * Mirrors the shape the Playwright path collects so both feed the same
+ * candidate-extraction logic.
+ */
+export function parseHtmlSignals(html: string, baseUrl: string): HtmlSignals {
+  const jsonLdScripts: string[] = [];
+  for (const match of html.matchAll(
+    /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
+  )) {
+    if (match[1]) jsonLdScripts.push(match[1]);
+  }
+
+  const mailtoHrefs: string[] = [];
+  for (const match of html.matchAll(/href=["']mailto:([^"']+)["']/gi)) {
+    if (match[1]) mailtoHrefs.push(`mailto:${match[1]}`);
+  }
+
+  const telHrefs: string[] = [];
+  for (const match of html.matchAll(/href=["']tel:([^"']+)["']/gi)) {
+    if (match[1]) telHrefs.push(match[1]);
+  }
+
+  const cloudflareEmails: string[] = [];
+  for (const match of html.matchAll(/data-cfemail=["']([a-f0-9]+)["']/gi)) {
+    if (match[1]) cloudflareEmails.push(match[1]);
+  }
+
+  const links: Array<{ href: string; text: string }> = [];
+  for (const match of html.matchAll(/<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const resolved = resolveHref(match[1] || '', baseUrl);
+    if (!resolved || !/^https?:/i.test(resolved)) continue;
+    const text = (match[2] || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    links.push({ href: resolved, text });
+  }
+
+  const canonicalRaw = html.match(/<link[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["']/i)?.[1] || null;
+  const canonicalHref = canonicalRaw ? resolveHref(canonicalRaw, baseUrl) : null;
+
+  const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/\s+/g, ' ').trim() || '';
+
+  const visibleText = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    title,
+    visibleText,
+    htmlSource: html,
+    canonicalHref,
+    jsonLdScripts,
+    ogSiteName: metaContent(html, 'property', 'og:site_name'),
+    applicationName: metaContent(html, 'name', 'application-name'),
+    itempropName: metaContent(html, 'itemprop', 'name'),
+    mailtoHrefs,
+    telHrefs,
+    cloudflareEmails,
+    links,
+  };
+}
+
+/**
+ * Heuristic: does this HTML look like a JS-rendered shell whose real content
+ * only appears after hydration? If so, the HTTP fetch should escalate to a
+ * headless browser rather than trust the near-empty markup.
+ */
+export function looksJsRendered(signals: HtmlSignals): boolean {
+  const hasContacts =
+    signals.mailtoHrefs.length > 0 ||
+    signals.telHrefs.length > 0 ||
+    signals.jsonLdScripts.length > 0 ||
+    extractEmailsFromText(signals.visibleText).length > 0;
+  if (hasContacts) return false;
+  // Very little visible text plus very few links is the classic SPA shell.
+  return signals.visibleText.length < 400 || signals.links.length < 3;
 }
 
 /** Resolve a Google redirect URL and reject non-web URLs before crawling. */

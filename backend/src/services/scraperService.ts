@@ -14,15 +14,21 @@ import {
   chooseCompanyName,
   companyNameFromJsonLd,
   decodeCloudflareEmail,
+  emailsFromJsonLd,
+  extractEmailsFromHtml,
   extractEmailsFromText,
   extractPhoneNumbersFromText,
   isContactLikePage,
   isIgnoredWebsite,
   isSameCompanyWebsite,
+  looksJsRendered,
+  normaliseEmail,
   normaliseWebsiteUrl,
+  parseHtmlSignals,
   phonesFromJsonLd,
   registrableDomain,
   type EmailCandidate,
+  type HtmlSignals,
   type PhoneCandidate,
 } from './scraperExtraction';
 
@@ -77,13 +83,31 @@ export interface ScraperProgress {
   estimatedTimeRemaining: string;
   queriesAttempted: number;
   queriesWithResults: number;
+  // ---- Diagnostics funnel (see SCRAPER_DATA_COLLECTION_AUDIT.md) ----
+  // Distinguishes business discovery from email discovery so a low email count
+  // can be diagnosed to the exact stage that lost the leads.
+  searchResultsFound: number; // raw links returned by search (pre-dedup)
+  businessesDiscovered: number; // unique business domains queued for crawl
+  pagesCrawled: number; // homepage + subpages actually fetched
+  businessesWithEmail: number; // leads saved that carry an email
+  businessesWithoutEmail: number; // leads saved with email = null
+  rawEmailsFound: number; // every email candidate seen (pre-validation)
+  phoneNumbersFound: number; // leads saved that carry a phone
+  finalBusinessLeads: number; // total leads persisted (email or not)
+  contactableLeads: number; // leads with at least an email or a phone
+  failedWebsites: number; // sites that errored / were unreachable
 }
 
 export interface LeadData {
   user_id: string;
   business_name: string | null;
   website: string;
+  // A business is a lead even when no email is discovered. `email` is empty when
+  // none was found; the business is still persisted so it can be worked manually.
   email: string;
+  email_source: string | null;
+  email_source_url: string | null;
+  lead_status: 'EMAIL_FOUND' | 'NO_EMAIL_FOUND';
   contact_phone: string | null;
   contact_page: string | null;
   company_name: string | null;
@@ -152,6 +176,18 @@ const CLOUDFLARE_SIGNATURES = [
   'attention required',
   'web server is down',
 ];
+
+// Maps a configured country name to the Serper `gl` geo code. Country comes from
+// the query item, so geo-targeting no longer depends on scanning the query text.
+const COUNTRY_GEO: Record<string, string> = {
+  'United States': 'us',
+  'United Kingdom': 'gb',
+  Canada: 'ca',
+};
+
+// How many websites to crawl in parallel within a single query. Configurable so
+// throughput can be tuned per environment without a code change.
+const CRAWL_CONCURRENCY = Math.min(8, Math.max(1, Number(process.env.SCRAPER_CRAWL_CONCURRENCY) || 4));
 
 /**
  * Validates email format, TLD, no-reply keywords, file extensions, and domain blocklist.
@@ -330,22 +366,13 @@ function legacyExtractEmailsFromText(text: string, isHtml: boolean = false): str
   return found;
 }
 
-interface PageSignals {
-  title: string;
-  visibleText: string;
-  canonicalHref: string | null;
-  jsonLdScripts: string[];
-  ogSiteName: string | null;
-  applicationName: string | null;
-  itempropName: string | null;
-  mailtoHrefs: string[];
-  telHrefs: string[];
-  cloudflareEmails: string[];
-  links: Array<{ href: string; text: string }>;
-}
+// Superset of HtmlSignals: the rendered path adds nothing structurally, so both
+// the HTTP-first and Playwright paths share the same candidate-extraction logic.
+type PageSignals = HtmlSignals;
 
 async function readPageSignals(page: Page): Promise<PageSignals> {
-  return page.evaluate(() => ({
+  const htmlSource = await page.content().catch(() => '');
+  const domSignals = await page.evaluate(() => ({
     title: document.title || '',
     visibleText: document.body?.innerText || '',
     canonicalHref: document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href || null,
@@ -371,6 +398,59 @@ async function readPageSignals(page: Page): Promise<PageSignals> {
       .map((link) => ({ href: link.href, text: (link.innerText || link.textContent || '').trim() }))
       .filter((link) => link.href.startsWith('http')),
   }));
+  return { ...domSignals, htmlSource };
+}
+
+// A small ordered set of conventional contact/company paths to probe even when
+// the homepage does not link to them with obvious anchor text.
+const COMMON_CONTACT_PATHS = [
+  '/contact',
+  '/contact-us',
+  '/contactus',
+  '/about',
+  '/about-us',
+  '/team',
+  '/our-team',
+  '/company',
+  '/support',
+  '/locations',
+  '/store-locator',
+];
+
+/**
+ * Fetch a URL over plain HTTP (no browser) and parse contact signals.
+ * Returns null when the request fails or is unsafe. Much faster than Playwright,
+ * so it runs first; JS-rendered shells fall back to the browser.
+ */
+async function httpFetchSignals(
+  url: string,
+  timeoutMs = 12000,
+): Promise<{ signals: PageSignals; finalUrl: string } | null> {
+  if (!(await isSafeRemoteUrl(url))) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+    });
+    if (!response.ok) return null;
+    const contentType = response.headers.get('content-type') || '';
+    if (!/text\/html|application\/xhtml/i.test(contentType)) return null;
+    const finalUrl = response.url || url;
+    if (!(await isSafeRemoteUrl(finalUrl))) return null;
+    const html = await response.text();
+    return { signals: parseHtmlSignals(html, finalUrl), finalUrl };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function isChallengePage(signals: PageSignals): boolean {
@@ -391,15 +471,28 @@ function addContactCandidates(
   emailCandidates: EmailCandidate[],
   phoneCandidates: PhoneCandidate[],
 ) {
+  // Highest-confidence: explicit mailto links.
   for (const email of signals.mailtoHrefs) {
     emailCandidates.push({ email, source: 'mailto', pageUrl });
   }
+  // Structured data (schema.org email / contactPoint.email).
+  for (const email of emailsFromJsonLd(signals.jsonLdScripts)) {
+    emailCandidates.push({ email, source: 'jsonld', pageUrl });
+  }
+  // Visible rendered/plain text (also handles safe obfuscation).
   for (const email of extractEmailsFromText(signals.visibleText)) {
     emailCandidates.push({ email, source: 'visible-text', pageUrl });
   }
+  // Cloudflare data-cfemail encoded addresses.
   for (const encodedEmail of signals.cloudflareEmails) {
     const email = decodeCloudflareEmail(encodedEmail);
     if (email) emailCandidates.push({ email, source: 'obfuscated', pageUrl });
+  }
+  // Raw HTML source (attributes / footer markup not surfaced as visible text).
+  if (signals.htmlSource) {
+    for (const email of extractEmailsFromHtml(signals.htmlSource)) {
+      emailCandidates.push({ email, source: 'html', pageUrl });
+    }
   }
 
   for (const phone of signals.telHrefs) {
@@ -413,9 +506,80 @@ function addContactCandidates(
   }
 }
 
+/** Rank a discovered link by how likely it points at contact/company info. */
+function contactLinkPriority(href: string, text: string): number {
+  const haystack = `${href} ${text}`.toLowerCase();
+  if (/contact|get.?in.?touch|reach.?us|email.?us/.test(haystack)) return 3;
+  if (/about|team|company|our.?story|who.?we.?are/.test(haystack)) return 2;
+  if (/location|store|branch|support|help|find.?us/.test(haystack)) return 1;
+  return 0;
+}
+
 /**
- * Visit an official business site and collect only its own visible contact details.
- * One row represents one business, with its best direct email and phone number.
+ * Fetch a page's contact signals. HTTP-first for speed; escalates to a headless
+ * browser only when the markup is a JS-rendered shell, a challenge page, or the
+ * plain fetch failed. Returns null only when nothing usable could be read.
+ */
+async function fetchPageSignals(
+  context: BrowserContext,
+  url: string,
+  emitLog: (msg: string) => void,
+): Promise<{ signals: PageSignals; finalUrl: string } | null> {
+  // 1) Plain HTTP — no browser, low latency.
+  const httpResult = await httpFetchSignals(url);
+  if (httpResult && !looksJsRendered(httpResult.signals) && !isChallengePage(httpResult.signals)) {
+    return httpResult;
+  }
+
+  // 2) Headless-browser fallback for client-rendered sites / challenge pages.
+  let page: Page | null = null;
+  try {
+    page = await context.newPage();
+    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    if (!response || response.status() >= 400) return httpResult;
+    // Targeted wait: give client-rendered contact info a brief moment without
+    // blocking on a full networkidle (the old 5s wait throttled throughput).
+    await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
+    let signals = await readPageSignals(page);
+    if (isChallengePage(signals)) {
+      await page.waitForTimeout(4000);
+      signals = await readPageSignals(page);
+      if (isChallengePage(signals)) {
+        emitLog(`Challenge page persisted, skipping: ${url}`);
+        return null;
+      }
+    }
+    return { signals, finalUrl: page.url() };
+  } catch (err: any) {
+    emitLog(`Browser fetch failed for ${url}: ${err.message}`);
+    return httpResult;
+  } finally {
+    if (page) await page.close().catch(() => undefined);
+  }
+}
+
+/** Prefer contact-like source pages, then higher-confidence extraction sources. */
+function emailSourceRank(source: EmailCandidate['source']): number {
+  switch (source) {
+    case 'mailto':
+      return 5;
+    case 'jsonld':
+      return 4;
+    case 'obfuscated':
+      return 3;
+    case 'visible-text':
+      return 2;
+    case 'html':
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Visit an official business site and collect its own contact details. Always
+ * returns exactly one business lead when a website resolves — even with no email
+ * (email = '' / lead_status NO_EMAIL_FOUND) so the business is never discarded.
  */
 async function crawlTargetWebsite(
   context: BrowserContext,
@@ -430,125 +594,121 @@ async function crawlTargetWebsite(
 ): Promise<{ leads: LeadData[] }> {
   if (isIgnoredWebsite(url) || !(await isSafeRemoteUrl(url))) return { leads: [] };
 
-  const page = await context.newPage();
   const emailCandidates: EmailCandidate[] = [];
   const phoneCandidates: PhoneCandidate[] = [];
   let companyName: string | null = null;
-  let website: string | null = null;
 
-  try {
-    emitLog(`Crawling website: ${url}`);
-    const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 });
-    if (!response || response.status() >= 400) return { leads: [] };
-
-    // Wait briefly for JS-rendered content (many modern sites load contact info dynamically)
-    await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
-
-    let homeSignals = await readPageSignals(page);
-    if (isChallengePage(homeSignals)) {
-      // Retry: wait longer for challenge pages (Cloudflare, etc.) to resolve
-      emitLog(`Challenge page detected, retrying with longer wait: ${url}`);
-      await page.waitForTimeout(5000);
-      homeSignals = await readPageSignals(page);
-      if (isChallengePage(homeSignals)) {
-        emitLog(`Still a challenge page after retry, skipping: ${url}`);
-        return { leads: [] };
-      }
-    }
-
-    const redirectedWebsite = normaliseWebsiteUrl(page.url());
-    if (!redirectedWebsite || isIgnoredWebsite(redirectedWebsite)) return { leads: [] };
-
-    // Prefer the root domain URL over canonical when canonical is a deep link
-    // (e.g. canonical points to /en-us/landing-page instead of the homepage)
-    const canonicalWebsite =
-      homeSignals.canonicalHref && isSameCompanyWebsite(page.url(), homeSignals.canonicalHref)
-        ? normaliseWebsiteUrl(homeSignals.canonicalHref)
-        : null;
-    // Only use canonical if it's also a root URL, otherwise stick with the redirected root
-    website = (canonicalWebsite && canonicalWebsite === redirectedWebsite)
-      ? canonicalWebsite
-      : redirectedWebsite;
-
-    companyName = chooseCompanyName([
-      companyNameFromJsonLd(homeSignals.jsonLdScripts),
-      homeSignals.ogSiteName,
-      homeSignals.applicationName,
-      homeSignals.itempropName,
-      titleAsCompanyName(homeSignals.title),
-    ]);
-    addContactCandidates(homeSignals, page.url(), emailCandidates, phoneCandidates);
-
-    const subpages = new Set<string>();
-    for (const link of homeSignals.links) {
-      const looksRelevant =
-        isContactLikePage(link.href) ||
-        /contact|about|team|support|location|reach us|our story/i.test(link.text);
-      if (!looksRelevant || !isSameCompanyWebsite(website, link.href) || link.href === page.url())
-        continue;
-      subpages.add(link.href);
-      if (subpages.size >= 5) break;
-    }
-
-    for (const subpageUrl of subpages) {
-      if (runState.isCancelled) break;
-      await checkPauseState(runState);
-      if (!(await isSafeRemoteUrl(subpageUrl))) continue;
-
-      let subPage: Page | null = null;
-      try {
-        subPage = await context.newPage();
-        const response = await subPage.goto(subpageUrl, {
-          waitUntil: 'domcontentloaded',
-          timeout: 15000,
-        });
-        if (!response || response.status() >= 400) continue;
-        if (!isSameCompanyWebsite(website, subPage.url())) continue;
-
-        // Wait for JS-rendered contact details on subpages too
-        await subPage.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
-
-        const signals = await readPageSignals(subPage);
-        if (isChallengePage(signals)) continue;
-        if (!companyName) {
-          companyName = chooseCompanyName([
-            companyNameFromJsonLd(signals.jsonLdScripts),
-            signals.ogSiteName,
-            signals.applicationName,
-            signals.itempropName,
-            titleAsCompanyName(signals.title),
-          ]);
-        }
-        addContactCandidates(signals, subPage.url(), emailCandidates, phoneCandidates);
-      } catch {
-        // A failed contact page does not invalidate an otherwise valid website.
-      } finally {
-        if (subPage) await subPage.close().catch(() => {});
-      }
-    }
-  } catch (err: any) {
-    emitLog(`Error crawling site: ${url} - ${err.message}`);
-  } finally {
-    await page.close().catch(() => {});
+  emitLog(`Crawling website: ${url}`);
+  const home = await fetchPageSignals(context, url, emitLog);
+  if (!home) {
+    runState.progress.failedWebsites++;
+    return { leads: [] };
   }
+  runState.progress.pagesCrawled++;
+  const homeSignals = home.signals;
 
-  if (!website) return { leads: [] };
-  runState.progress.emailsFound += emailCandidates.length;
-
-  const email = chooseBusinessEmail(emailCandidates, website);
-  if (!email) {
-    runState.progress.invalidEmailsCount += emailCandidates.length;
+  const redirectedWebsite = normaliseWebsiteUrl(home.finalUrl);
+  if (!redirectedWebsite || isIgnoredWebsite(redirectedWebsite)) {
+    runState.progress.failedWebsites++;
     return { leads: [] };
   }
 
-  const contactPage =
-    emailCandidates
-      .filter((candidate) => candidate.email.toLowerCase().includes(email))
+  // Prefer the root domain URL over canonical when canonical is a deep link.
+  const canonicalWebsite =
+    homeSignals.canonicalHref && isSameCompanyWebsite(home.finalUrl, homeSignals.canonicalHref)
+      ? normaliseWebsiteUrl(homeSignals.canonicalHref)
+      : null;
+  const website =
+    canonicalWebsite && canonicalWebsite === redirectedWebsite ? canonicalWebsite : redirectedWebsite;
+
+  companyName = chooseCompanyName([
+    companyNameFromJsonLd(homeSignals.jsonLdScripts),
+    homeSignals.ogSiteName,
+    homeSignals.applicationName,
+    homeSignals.itempropName,
+    titleAsCompanyName(homeSignals.title),
+  ]);
+  addContactCandidates(homeSignals, home.finalUrl, emailCandidates, phoneCandidates);
+
+  // Build a prioritized subpage list: discovered links ranked by contact-likeness,
+  // plus conventional /contact, /about, /team, /locations paths as a fallback.
+  const subpageScores = new Map<string, number>();
+  for (const link of homeSignals.links) {
+    if (!isSameCompanyWebsite(website, link.href) || link.href.split('#')[0] === home.finalUrl) continue;
+    const priority = contactLinkPriority(link.href, link.text);
+    if (priority <= 0) continue;
+    const normalized = link.href.split('#')[0] || link.href;
+    subpageScores.set(normalized, Math.max(subpageScores.get(normalized) ?? 0, priority));
+  }
+  try {
+    const base = new URL(website);
+    for (const path of COMMON_CONTACT_PATHS) {
+      const guess = new URL(path, base).toString();
+      if (!subpageScores.has(guess)) subpageScores.set(guess, 0.5);
+    }
+  } catch {
+    // website is always a normalised absolute URL, so this rarely throws.
+  }
+
+  const prioritizedSubpages = [...subpageScores.entries()]
+    .sort((first, second) => second[1] - first[1])
+    .map(([href]) => href)
+    .slice(0, 8);
+
+  for (const subpageUrl of prioritizedSubpages) {
+    if (runState.isCancelled) break;
+    await checkPauseState(runState);
+
+    // Stop early once we already hold a company-domain email — extra pages add cost
+    // without improving the chosen contact.
+    const alreadyStrong = emailCandidates.some(
+      (candidate) => registrableDomain((normaliseEmail(candidate.email) || '').split('@')[1] || '') === registrableDomain(website),
+    );
+    if (alreadyStrong && emailCandidates.length >= 2) break;
+
+    const sub = await fetchPageSignals(context, subpageUrl, emitLog);
+    if (!sub) continue;
+    if (!isSameCompanyWebsite(website, sub.finalUrl)) continue;
+    runState.progress.pagesCrawled++;
+    if (!companyName) {
+      companyName = chooseCompanyName([
+        companyNameFromJsonLd(sub.signals.jsonLdScripts),
+        sub.signals.ogSiteName,
+        sub.signals.applicationName,
+        sub.signals.itempropName,
+        titleAsCompanyName(sub.signals.title),
+      ]);
+    }
+    addContactCandidates(sub.signals, sub.finalUrl, emailCandidates, phoneCandidates);
+  }
+
+  // Funnel: count every raw candidate seen (pre-validation).
+  runState.progress.emailsFound += emailCandidates.length;
+  runState.progress.rawEmailsFound += emailCandidates.length;
+
+  const email = chooseBusinessEmail(emailCandidates, website);
+  const phone = chooseBusinessPhone(phoneCandidates);
+
+  // Resolve the source/page of the chosen email for diagnostics.
+  let emailSource: string | null = null;
+  let emailSourceUrl: string | null = null;
+  let contactPage = website;
+  if (email) {
+    const matching = emailCandidates
+      .filter((candidate) => normaliseEmail(candidate.email) === email)
       .sort(
         (first, second) =>
-          Number(isContactLikePage(second.pageUrl)) - Number(isContactLikePage(first.pageUrl)),
-      )[0]?.pageUrl || website;
-  const phone = chooseBusinessPhone(phoneCandidates);
+          Number(isContactLikePage(second.pageUrl)) - Number(isContactLikePage(first.pageUrl)) ||
+          emailSourceRank(second.source) - emailSourceRank(first.source),
+      );
+    const best = matching[0];
+    emailSource = best?.source ?? null;
+    emailSourceUrl = best?.pageUrl ?? null;
+    contactPage = best?.pageUrl || website;
+    emitLog(`Email for ${website}: ${email} (source=${emailSource}, page=${emailSourceUrl})`);
+  } else {
+    emitLog(`No email found for ${website} — retained as a business lead (phone=${phone || 'none'}).`);
+  }
 
   return {
     leads: [
@@ -556,7 +716,10 @@ async function crawlTargetWebsite(
         user_id: userId,
         business_name: companyName,
         website,
-        email,
+        email: email || '',
+        email_source: emailSource,
+        email_source_url: emailSourceUrl,
+        lead_status: email ? 'EMAIL_FOUND' : 'NO_EMAIL_FOUND',
         contact_phone: phone,
         contact_page: contactPage,
         company_name: companyName,
@@ -565,7 +728,7 @@ async function crawlTargetWebsite(
         google_query: query,
         google_page_number: pageNumber,
         domain: registrableDomain(website),
-        status: 'Collected',
+        status: email ? 'Email Found' : 'No Email',
         date_collected: new Date(),
         timestamp: new Date(),
       },
@@ -595,12 +758,13 @@ async function processQueryItem(
 
   let discoveredLinks: { url: string; pageNumber: number }[] = [];
   try {
-    const countryCode = query.includes('UK') || query.includes('United Kingdom') ? 'gb'
-      : query.includes('Canada') || query.includes('CA') ? 'ca'
-      : 'us';
-    
+    // Geo-target from the query's own country (not a fragile substring scan of the
+    // query text, which mis-classified lowercase site:.co.uk / .ca dorks as US).
+    const countryCode = COUNTRY_GEO[country] || 'us';
+
     discoveredLinks = await searchSerperAPI(query, maxPages, countryCode, emitLog);
-    
+
+    runState.progress.searchResultsFound += discoveredLinks.length;
     if (discoveredLinks.length > 0) {
       runState.progress.queriesWithResults++;
     }
@@ -612,7 +776,7 @@ async function processQueryItem(
     emitLog(`Error querying API for "${query}": ${error.message}`);
   }
 
-  const crawlConcurrency = 3;
+  const crawlConcurrency = CRAWL_CONCURRENCY;
   for (let i = 0; i < discoveredLinks.length; i += crawlConcurrency) {
     if (runState.isCancelled) break;
     await checkPauseState(runState);
@@ -625,8 +789,13 @@ async function processQueryItem(
         // The same business appears for many query variations. Crawl it once per
         // run so a repeated search result cannot overwrite a cleaner lead.
         const domain = registrableDomain(linkInfo.url);
-        if (!domain || runState.seenDomains.has(domain)) return;
+        if (!domain || isIgnoredWebsite(linkInfo.url)) return;
+        if (runState.seenDomains.has(domain)) {
+          runState.progress.duplicateEmailsCount++;
+          return;
+        }
         runState.seenDomains.add(domain);
+        runState.progress.businessesDiscovered++;
 
         runState.progress.currentWebsite = linkInfo.url;
         io.to(userId).emit('scraper:progress', runState.progress);
@@ -645,6 +814,7 @@ async function processQueryItem(
 
         runState.progress.websitesCrawled++;
 
+        // Persist progressively so a crash never loses already-processed leads.
         for (const lead of leads) {
           try {
             const payload = {
@@ -659,12 +829,21 @@ async function processQueryItem(
 
             if (runState.spreadsheetId && payload.sheet_row_index) {
               await syncLeadToSheet(userId, payload);
-              runState.progress.validEmailsCount++;
+              runState.progress.finalBusinessLeads++;
+              if (payload.email) {
+                runState.progress.validEmailsCount++;
+                runState.progress.businessesWithEmail++;
+              } else {
+                runState.progress.businessesWithoutEmail++;
+              }
+              if (payload.contact_phone) runState.progress.phoneNumbersFound++;
+              if (payload.email || payload.contact_phone) runState.progress.contactableLeads++;
             }
           } catch (e: any) {
             emitLog(`Error processing lead: ${e.message}`);
           }
         }
+        io.to(userId).emit('scraper:progress', runState.progress);
       }),
     );
   }
@@ -677,7 +856,7 @@ export async function runAdvancedScraper(
   userId: string,
   keywords: string[],
   countries: string[],
-  maxPages: number = 3,
+  maxPages: number = 5,
   concurrency: number = 3,
   existingCampaignId?: string
 ) {
@@ -719,6 +898,16 @@ export async function runAdvancedScraper(
       estimatedTimeRemaining: 'Calculating...',
       queriesAttempted: 0,
       queriesWithResults: 0,
+      searchResultsFound: 0,
+      businessesDiscovered: 0,
+      pagesCrawled: 0,
+      businessesWithEmail: 0,
+      businessesWithoutEmail: 0,
+      rawEmailsFound: 0,
+      phoneNumbersFound: 0,
+      finalBusinessLeads: 0,
+      contactableLeads: 0,
+      failedWebsites: 0,
     },
   };
 
@@ -902,7 +1091,6 @@ export async function runAdvancedScraper(
     // Wait for all workers to finish
     await Promise.all(workers);
 
-    const didFindLeads = runState.progress.validEmailsCount > 0;
     const queriesAttempted = runState.progress.queriesAttempted;
     const queriesWithResults = runState.progress.queriesWithResults;
 
@@ -938,8 +1126,15 @@ export async function runAdvancedScraper(
         message: `Scraper processed ${queriesCompleted} queries but found 0 results. Check your Google Custom Search API key and Search Engine ID configuration.`,
       });
     } else {
-      // Normal completion (or partial success)
-      console.log(`[LeadDiscovery] Completed: ${queriesCompleted} queries, ${runState.progress.websitesCrawled} websites crawled, ${runState.progress.validEmailsCount} valid leads.`);
+      // Normal completion (or partial success). Log the full funnel so a low
+      // email count can be diagnosed to the exact stage instead of guessed.
+      const p = runState.progress;
+      console.log(
+        `[LeadDiscovery] Funnel — queries: ${queriesCompleted}/${totalQueries} | searchResults: ${p.searchResultsFound} | businessesDiscovered: ${p.businessesDiscovered} | websitesCrawled: ${p.websitesCrawled} | pagesCrawled: ${p.pagesCrawled} | rawEmails: ${p.rawEmailsFound} | withEmail: ${p.businessesWithEmail} | withoutEmail: ${p.businessesWithoutEmail} | phones: ${p.phoneNumbersFound} | businessLeads: ${p.finalBusinessLeads} | contactable: ${p.contactableLeads} | failed: ${p.failedWebsites}`,
+      );
+      emitLog(
+        `[LeadDiscovery] Completed. ${p.finalBusinessLeads} business leads saved (${p.businessesWithEmail} with email, ${p.businessesWithoutEmail} without), ${p.websitesCrawled} sites crawled across ${p.pagesCrawled} pages.`,
+      );
       runState.progress.status = 'completed';
       runState.progress.progressPercent = 100;
       runState.progress.currentKeyword = 'None';
@@ -950,7 +1145,7 @@ export async function runAdvancedScraper(
       await updateCampaignState('Completed', 'Completed');
       io.to(userId).emit('scraper:progress', runState.progress);
       io.to(userId).emit('scraper:complete', {
-        leadsCount: runState.progress.validEmailsCount,
+        leadsCount: runState.progress.finalBusinessLeads,
         googleSheetUrl: runState.spreadsheetUrl,
       });
 
