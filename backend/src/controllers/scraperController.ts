@@ -4,6 +4,7 @@ import { runAdvancedScraper, activeRuns } from '../services/scraperService';
 import { COUNTRY_MAP } from '../services/dorkGenerator';
 import { pipelineOrchestrator } from '../services/pipelineOrchestrator';
 import { isServiceKey } from '../services/serviceKnowledge';
+import { supabase } from '../services/supabase';
 
 const DEFAULT_KEYWORDS = ['Toy Store', 'Dentist', 'Plumber', 'Lawyer', 'Marketing Agency'];
 const DEFAULT_COUNTRIES = ['United Kingdom', 'United States', 'Canada'];
@@ -110,6 +111,69 @@ export function getScraperStatus(req: AuthenticatedRequest, res: Response) {
       estimatedTimeRemaining: '0m 0s',
     });
   }
+}
+
+export async function getEmailResults(req: AuthenticatedRequest, res: Response) {
+  const userId = req.user?.id;
+  const campaignId = String(req.query.campaignId || '');
+  const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || '50'), 10) || 50));
+  const status = String(req.query.status || 'all');
+  const search = String(req.query.search || '').trim();
+
+  if (!userId) return res.status(400).json({ error: 'User ID missing' });
+  if (!campaignId) return res.json({ records: [], total: 0, page, limit, totalPages: 1 });
+
+  const { data: statRows, error: statsError } = await supabase
+    .from('raw_email_records')
+    .select('validation_status, is_duplicate')
+    .eq('user_id', userId)
+    .eq('campaign_id', campaignId);
+  if (statsError) return res.status(500).json({ error: statsError.message });
+  const stats = (statRows || []).reduce(
+    (result, row) => {
+      if (row.validation_status === 'without_email') {
+        result.withoutEmail++;
+      } else {
+        result.raw++;
+        result.valid++;
+        if (row.is_duplicate) result.duplicate++;
+      }
+      return result;
+    },
+    { raw: 0, valid: 0, invalid: 0, duplicate: 0, withoutEmail: 0 },
+  );
+  let query = supabase
+    .from('raw_email_records')
+    .select('*', { count: 'exact' })
+    .eq('user_id', userId)
+    .eq('campaign_id', campaignId)
+    .order('discovered_at', { ascending: false });
+
+  if (status === 'all' || status === 'valid') query = query.neq('validation_status', 'without_email');
+  else if (status === 'duplicate') query = query.eq('is_duplicate', true);
+  else query = query.eq('validation_status', status);
+  if (search) {
+    const safeSearch = search.replace(/[(),]/g, ' ');
+    query = query.or(`email.ilike.%${safeSearch}%,source_website.ilike.%${safeSearch}%,business_name.ilike.%${safeSearch}%`);
+  }
+
+  const from = (page - 1) * limit;
+  const { data, count, error } = await query.range(from, from + limit - 1);
+  if (error) return res.status(500).json({ error: error.message });
+
+  return res.json({
+    records: (data || []).map((record) =>
+      record.validation_status === 'without_email'
+        ? record
+        : { ...record, validation_status: 'valid' },
+    ),
+    total: count || 0,
+    page,
+    limit,
+    totalPages: Math.ceil((count || 0) / limit) || 1,
+    stats,
+  });
 }
 
 export function pauseScraping(req: AuthenticatedRequest, res: Response) {

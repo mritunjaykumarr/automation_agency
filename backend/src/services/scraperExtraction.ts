@@ -189,14 +189,13 @@ const OBFUSCATED_EMAIL = new RegExp(
 );
 const DOT_TOKEN_GLOBAL = new RegExp(String.raw`\s*(?:${DOT_TOKEN})\s*`, 'gi');
 
-export function extractEmailsFromText(text: string): string[] {
-  const emails = new Set<string>();
+export function extractRawEmailTokensFromText(text: string): string[] {
+  const emails: string[] = [];
 
   // 1) Direct addresses in the raw text — no global mangling of the source text.
   const directPattern = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,63}/gi;
   for (const match of text.matchAll(directPattern)) {
-    const email = normaliseEmail(match[0]);
-    if (email) emails.add(email);
+    if (match[0]) emails.push(match[0]);
   }
 
   // 2) Structurally obfuscated addresses only. The whole local@domain.tld shape
@@ -206,17 +205,22 @@ export function extractEmailsFromText(text: string): string[] {
     const domainRaw = match[2];
     if (!local || !domainRaw) continue;
     const domain = domainRaw.replace(DOT_TOKEN_GLOBAL, '.').replace(/\s+/g, '');
-    const email = normaliseEmail(`${local}@${domain}`);
-    if (email) emails.add(email);
+    emails.push(`${local}@${domain}`);
   }
 
   return [...emails];
 }
 
+export function extractEmailsFromText(text: string): string[] {
+  return [...new Set(extractRawEmailTokensFromText(text)
+    .map((email) => normaliseEmail(email))
+    .filter((email): email is string => Boolean(email)))];
+}
+
 /** Recursively collect any `email`-keyed string values from parsed JSON-LD. */
-function collectJsonLdEmails(value: unknown, out: Set<string>): void {
+function collectRawJsonLdEmails(value: unknown, out: string[]): void {
   if (Array.isArray(value)) {
-    for (const item of value) collectJsonLdEmails(item, out);
+    for (const item of value) collectRawJsonLdEmails(item, out);
     return;
   }
   if (value && typeof value === 'object') {
@@ -224,23 +228,21 @@ function collectJsonLdEmails(value: unknown, out: Set<string>): void {
       if (/email/i.test(key)) {
         for (const candidate of Array.isArray(nested) ? nested : [nested]) {
           if (typeof candidate === 'string') {
-            const email = normaliseEmail(candidate.replace(/^mailto:/i, ''));
-            if (email) out.add(email);
+            out.push(candidate.replace(/^mailto:/i, ''));
           }
         }
       } else {
-        collectJsonLdEmails(nested, out);
+        collectRawJsonLdEmails(nested, out);
       }
     }
   }
 }
 
-/** Extract emails declared in JSON-LD / schema.org structured data. */
-export function emailsFromJsonLd(jsonLdScripts: string[]): string[] {
-  const out = new Set<string>();
+export function rawEmailsFromJsonLd(jsonLdScripts: string[]): string[] {
+  const out: string[] = [];
   for (const script of jsonLdScripts) {
     try {
-      collectJsonLdEmails(JSON.parse(script), out);
+      collectRawJsonLdEmails(JSON.parse(script), out);
     } catch {
       // Invalid JSON-LD is common; other extraction sources cover it.
     }
@@ -248,18 +250,24 @@ export function emailsFromJsonLd(jsonLdScripts: string[]): string[] {
   return [...out];
 }
 
+/** Extract emails declared in JSON-LD / schema.org structured data. */
+export function emailsFromJsonLd(jsonLdScripts: string[]): string[] {
+  return [...new Set(rawEmailsFromJsonLd(jsonLdScripts)
+    .map((email) => normaliseEmail(email))
+    .filter((email): email is string => Boolean(email)))];
+}
+
 /**
  * Extract emails from a raw HTML string without a live browser: mailto hrefs,
  * JSON-LD structured data, and the visible text left after stripping tags.
  * Used by the HTTP-first fetch path before falling back to Playwright.
  */
-export function extractEmailsFromHtml(html: string): string[] {
-  const out = new Set<string>();
+export function extractRawEmailsFromHtml(html: string): string[] {
+  const out: string[] = [];
 
   // mailto: links anywhere in the markup (highest-confidence source).
   for (const match of html.matchAll(/mailto:([^"'\s>?&]+)/gi)) {
-    const email = normaliseEmail(match[1] || '');
-    if (email) out.add(email);
+    if (match[1]) out.push(match[1]);
   }
 
   // JSON-LD blocks.
@@ -267,7 +275,7 @@ export function extractEmailsFromHtml(html: string): string[] {
     /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
   )) {
     try {
-      collectJsonLdEmails(JSON.parse(match[1] || ''), out);
+      collectRawJsonLdEmails(JSON.parse(match[1] || ''), out);
     } catch {
       // ignore malformed structured data
     }
@@ -278,20 +286,31 @@ export function extractEmailsFromHtml(html: string): string[] {
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<[^>]+>/g, ' ');
-  for (const email of extractEmailsFromText(text)) out.add(email);
+  for (const email of extractRawEmailTokensFromText(text)) out.push(email);
 
   return [...out];
 }
 
-/** Decode Cloudflare's public email-protection attribute when a site uses it. */
-export function decodeCloudflareEmail(encoded: string): string | null {
+export function extractEmailsFromHtml(html: string): string[] {
+  return [...new Set(extractRawEmailsFromHtml(html)
+    .map((email) => normaliseEmail(email))
+    .filter((email): email is string => Boolean(email)))];
+}
+
+export function decodeCloudflareEmailRaw(encoded: string): string | null {
   if (!/^[a-f0-9]+$/i.test(encoded) || encoded.length < 4 || encoded.length % 2 !== 0) return null;
   const key = Number.parseInt(encoded.slice(0, 2), 16);
   let decoded = '';
   for (let index = 2; index < encoded.length; index += 2) {
     decoded += String.fromCharCode(Number.parseInt(encoded.slice(index, index + 2), 16) ^ key);
   }
-  return normaliseEmail(decoded);
+  return decoded;
+}
+
+/** Decode Cloudflare's public email-protection attribute when a site uses it. */
+export function decodeCloudflareEmail(encoded: string): string | null {
+  const decoded = decodeCloudflareEmailRaw(encoded);
+  return decoded ? normaliseEmail(decoded) : null;
 }
 
 export function chooseBusinessEmail(candidates: EmailCandidate[], website: string): string | null {

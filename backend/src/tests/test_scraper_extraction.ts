@@ -10,6 +10,7 @@ import {
   emailsFromJsonLd,
   extractEmailsFromHtml,
   extractEmailsFromText,
+  extractRawEmailTokensFromText,
   looksJsRendered,
   parseHtmlSignals,
   type EmailCandidate,
@@ -39,6 +40,13 @@ console.log('=== SCRAPER EXTRACTION TESTS ===\n');
   const emails = extractEmailsFromText('Reach us at info@acme.com or sales@acme.co.uk today.');
   assert(has(emails, 'info@acme.com'), 'direct: finds info@acme.com');
   assert(has(emails, 'sales@acme.co.uk'), 'direct: finds multi-part TLD sales@acme.co.uk');
+}
+
+// ---------- Raw extraction must precede validation ----------
+{
+  const rawEmails = extractRawEmailTokensFromText('noreply@facebook.com and info@acme.com');
+  assert(has(rawEmails, 'noreply@facebook.com'), 'raw: retains candidates rejected by validation');
+  assert(has(rawEmails, 'info@acme.com'), 'raw: retains valid candidates');
 }
 
 // ---------- Safe deobfuscation (must convert real obfuscation) ----------

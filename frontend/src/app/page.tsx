@@ -4,7 +4,7 @@ import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '../store/authStore';
 import { motion } from 'framer-motion';
-import { Play, BarChart3, LogOut, Sparkles, Database, Shield, ShieldCheck, Loader2, StopCircle, Clock, Pause, RefreshCw, Globe, Search, Layers, FileSpreadsheet, CheckCircle2, AlertTriangle, Copy, X, MapPin, Terminal, Zap, ArrowUpRight, Bot, Mail, Reply, CalendarDays } from 'lucide-react';
+import { Play, BarChart3, LogOut, Sparkles, Database, Shield, ShieldCheck, Loader2, StopCircle, Clock, Pause, RefreshCw, Globe, Search, Layers, FileSpreadsheet, CheckCircle2, AlertTriangle, Copy, X, MapPin, Terminal, Zap, ArrowUpRight, Bot, Mail, Reply, CalendarDays, Activity } from 'lucide-react';
 import { socket } from '../lib/socket';
 import { CollectedData } from '../components/CollectedData';
 import { CountryFlag } from '../components/CountryFlag';
@@ -42,6 +42,19 @@ interface ScraperState {
   finalBusinessLeads?: number;
   contactableLeads?: number;
   failedWebsites?: number;
+  campaignId?: string;
+  spreadsheetId?: string;
+}
+
+interface RawEmailRecord {
+  id: string;
+  email: string | null;
+  validation_status: 'valid' | 'invalid' | 'duplicate' | 'without_email';
+  validation_reason?: string | null;
+  source_website: string;
+  source_page?: string | null;
+  business_name?: string | null;
+  discovered_at: string;
 }
 
 
@@ -86,18 +99,100 @@ export default function Home() {
   const [logs, setLogs] = useState<string[]>([]);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [autoScrollLogs, setAutoScrollLogs] = useState(true);
+  const [hasUnreadLogs, setHasUnreadLogs] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(true);
+  const [emailRecords, setEmailRecords] = useState<RawEmailRecord[]>([]);
+  const [emailRecordTotal, setEmailRecordTotal] = useState(0);
+  const [emailRecordPage, setEmailRecordPage] = useState(1);
+  const [emailRecordPages, setEmailRecordPages] = useState(1);
+  const [emailStats, setEmailStats] = useState({ raw: 0, valid: 0, invalid: 0, duplicate: 0, withoutEmail: 0 });
+  const [emailStatsLoaded, setEmailStatsLoaded] = useState(false);
+  const [emailRecordFilter, setEmailRecordFilter] = useState<'all' | 'valid' | 'invalid' | 'duplicate' | 'without_email'>('all');
+  const [emailRecordSearch, setEmailRecordSearch] = useState('');
+  const [workflowStartedAt, setWorkflowStartedAt] = useState<number | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   useEffect(() => {
-    // Only auto-scroll if the user is already near the bottom, or just forcefully scroll to bottom
-    // We will just snap to bottom for simplicity but remove smooth so it doesn't fight them as much.
-    if (scrollContainerRef.current) {
-      const { scrollTop, scrollHeight, clientHeight } = scrollContainerRef.current;
-      const isNearBottom = scrollHeight - scrollTop - clientHeight < 50;
-      if (isNearBottom) {
-        logsEndRef.current?.scrollIntoView({ behavior: 'auto' });
-      }
+    if (autoScrollLogs) {
+      const container = scrollContainerRef.current;
+      if (container) container.scrollTop = container.scrollHeight;
+      setHasUnreadLogs(false);
+    } else if (logs.length > 0) {
+      setHasUnreadLogs(true);
     }
-  }, [logs]);
+  }, [logs, autoScrollLogs]);
+
+  const handleLogsScroll = () => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 50;
+    setAutoScrollLogs(isNearBottom);
+    if (isNearBottom) setHasUnreadLogs(false);
+  };
+
+  const scrollLogsToBottom = () => {
+    setAutoScrollLogs(true);
+    const container = scrollContainerRef.current;
+    if (container) container.scrollTop = container.scrollHeight;
+    setHasUnreadLogs(false);
+  };
+
+  useEffect(() => {
+    if (!session?.access_token || !scraper.spreadsheetId) {
+      setEmailRecords([]);
+      setEmailRecordTotal(0);
+      setEmailStats({ raw: 0, valid: 0, invalid: 0, duplicate: 0, withoutEmail: 0 });
+      setEmailStatsLoaded(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({
+          campaignId: scraper.spreadsheetId || '',
+          status: emailRecordFilter,
+          search: emailRecordSearch,
+          page: String(emailRecordPage),
+          limit: '50',
+        });
+        const res = await fetch(`${BACKEND_URL}/api/scraper/email-results?${params}`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setEmailRecords(data.records || []);
+          setEmailRecordTotal(data.total || 0);
+          setEmailRecordPages(data.totalPages || 1);
+          if (data.stats) {
+            setEmailStats(data.stats);
+            setEmailStatsLoaded(true);
+          }
+        }
+      } catch (error) {
+        if ((error as Error).name !== 'AbortError') console.error('Failed to fetch raw email records:', error);
+      }
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [session?.access_token, scraper.spreadsheetId, emailRecordFilter, emailRecordSearch, emailRecordPage, scraper.rawEmailsFound]);
+
+  useEffect(() => {
+    if (scraper.status === 'running' && workflowStartedAt === null) {
+      setWorkflowStartedAt(Date.now());
+      return;
+    }
+    if (scraper.status !== 'running' || workflowStartedAt === null) return;
+    const interval = window.setInterval(() => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - workflowStartedAt) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [scraper.status, workflowStartedAt]);
 
   const REGIONS = [
     { key: 'United States', label: 'United States', flag: '🇺🇸', shortLabel: 'USA' },
@@ -255,6 +350,8 @@ export default function Home() {
     setShowRegionModal(false);
     setScraperError(null);
     setTriggerLoading(true);
+    setWorkflowStartedAt(Date.now());
+    setElapsedSeconds(0);
     const keywords = keywordsInput.split(',').map(k => k.trim()).filter(Boolean);
     const countries = Array.from(selectedRegions);
     const services = Array.from(selectedServices);
@@ -278,6 +375,8 @@ export default function Home() {
   
   const restartWorkflow = async () => {
     setTriggerLoading(true);
+    setWorkflowStartedAt(Date.now());
+    setElapsedSeconds(0);
     const keywords = keywordsInput.split(',').map(k => k.trim()).filter(Boolean);
     const countries = Array.from(selectedRegions);
     
@@ -290,6 +389,20 @@ export default function Home() {
 
   const userInitial = user?.email ? user.email.charAt(0).toUpperCase() : 'U';
   const username = user?.email ? user.email.split('@')[0] : 'User';
+  const funnelStages = ['Search', 'Discover', 'Crawl', 'Extract', 'Validate', 'Save'];
+  const currentStage = scraper.status === 'completed'
+    ? 'Save'
+    : (scraper.rawEmailsFound ?? 0) > 0
+        ? 'Validate'
+        : (scraper.pagesCrawled ?? 0) > 0
+          ? 'Extract'
+          : (scraper.websitesCrawled ?? 0) > 0
+            ? 'Crawl'
+            : (scraper.businessesDiscovered ?? 0) > 0
+              ? 'Discover'
+              : 'Search';
+  const currentStageIndex = funnelStages.indexOf(currentStage);
+  const formatElapsed = (seconds: number) => `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 
   return (
     <div className="min-h-screen w-full bg-black text-zinc-100 font-sans relative overflow-x-hidden flex flex-col">
@@ -385,24 +498,24 @@ export default function Home() {
       </header>
 
       {/* Main Layout Area */}
-      <main className="z-10 flex-1 relative max-w-6xl mx-auto w-full px-8 py-10 flex flex-col gap-8">
+      <main className="z-10 flex-1 relative max-w-[1500px] mx-auto w-full px-4 sm:px-6 py-6 flex flex-col gap-5">
         
         {/* Welcome Section */}
         <motion.div
           initial={{ opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
-          className="text-center space-y-4"
+          className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4"
         >
-          <div className="space-y-2">
+          <div className="space-y-1">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold tracking-wider text-violet-400 bg-violet-500/10 border border-violet-500/20 uppercase">
               <Sparkles className="h-3 w-3" /> Advanced Dork Search Engine Active
             </span>
-            <h1 className="text-3xl font-extrabold tracking-tight text-white">
+            <h1 className="text-2xl font-extrabold tracking-tight text-white">
               Lead Discovery Hub
             </h1>
           </div>
 
-          <div className="flex justify-center mt-4">
+          <div className="flex justify-start lg:justify-end">
             <div className="flex bg-zinc-900/60 border border-zinc-800 p-1 rounded-xl">
               <button
                 onClick={() => setActiveTab('scraper')}
@@ -429,23 +542,55 @@ export default function Home() {
 
         {activeTab === 'scraper' ? (
           <>
+            <section className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2.5">
+              {[
+                { label: 'Workflow', value: scraper.status === 'running' ? 'RUNNING' : scraper.status.toUpperCase(), detail: scraper.status === 'running' ? 'Discovery active' : 'System ready', icon: Activity, color: scraper.status === 'running' ? 'text-amber-300' : 'text-emerald-300' },
+                { label: 'Current stage', value: currentStage, detail: scraper.currentWebsite !== 'None' ? 'Website in progress' : 'Awaiting activity', icon: Layers, color: 'text-violet-300' },
+                { label: 'Overall progress', value: `${scraper.progressPercent}%`, detail: `${scraper.keywordsCompleted} keywords complete`, icon: BarChart3, color: 'text-sky-300' },
+                { label: 'Websites', value: `${scraper.websitesCrawled}/${scraper.businessesDiscovered ?? 0}`, detail: 'crawled / discovered', icon: Globe, color: 'text-cyan-300' },
+                { label: 'Raw emails', value: emailStatsLoaded ? emailStats.raw : scraper.rawEmailsFound || scraper.emailsFound, detail: 'all extracted records', icon: Mail, color: 'text-amber-300' },
+                { label: 'Valid emails', value: emailStatsLoaded ? emailStats.valid : scraper.validEmailsCount, detail: 'passed validation', icon: CheckCircle2, color: 'text-emerald-300' },
+                { label: 'Leads saved', value: scraper.finalBusinessLeads ?? 0, detail: 'business records', icon: Database, color: 'text-emerald-300' },
+              ].map((metric) => (
+                <div key={metric.label} className="min-w-0 rounded-xl border border-zinc-800/80 bg-zinc-900/55 px-3.5 py-3 shadow-lg">
+                  <div className="flex items-center gap-2 text-[9px] uppercase tracking-wider text-zinc-500"><metric.icon className={`h-3.5 w-3.5 ${metric.color}`} />{metric.label}</div>
+                  <div className={`mt-1 truncate text-base font-bold ${metric.color}`}>{metric.value}</div>
+                  <div className="mt-0.5 truncate text-[10px] text-zinc-600">{metric.detail}</div>
+                </div>
+              ))}
+            </section>
+
+            <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/45 px-4 sm:px-6 py-4 shadow-xl">
+              <div className="flex items-center justify-between mb-3"><div className="flex items-center gap-2"><Activity className="h-4 w-4 text-violet-300" /><span className="text-[10px] uppercase tracking-[0.2em] font-bold text-zinc-400">Workflow progress</span></div><span className="text-xs text-zinc-500">{scraper.estimatedTimeRemaining} remaining</span></div>
+              <div className="flex items-center gap-1 overflow-x-auto pb-1">
+                {funnelStages.map((stage, index) => (
+                  <div key={stage} className="flex min-w-[92px] flex-1 items-center">
+                    <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold ${index === currentStageIndex ? 'border-violet-300 bg-violet-500 text-white' : index < currentStageIndex ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300' : 'border-zinc-700 bg-zinc-950 text-zinc-600'}`}>{index + 1}</div>
+                    <div className="ml-2 min-w-0"><div className={`truncate text-[10px] font-semibold ${index === currentStageIndex ? 'text-white' : index < currentStageIndex ? 'text-emerald-300' : 'text-zinc-600'}`}>{stage}</div><div className="truncate text-[9px] text-zinc-600">{index === 0 ? scraper.searchResultsFound ?? 0 : index === 1 ? scraper.businessesDiscovered ?? 0 : index === 2 ? scraper.websitesCrawled : index === 3 ? scraper.pagesCrawled ?? 0 : index === 4 ? scraper.validEmailsCount + scraper.invalidEmailsCount + scraper.duplicateEmailsCount : scraper.finalBusinessLeads ?? 0}</div></div>
+                    {index < funnelStages.length - 1 && <div className={`mx-2 h-px flex-1 ${index < currentStageIndex ? 'bg-emerald-500/50' : 'bg-zinc-800'}`} />}
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-zinc-950 border border-zinc-800"><motion.div className="h-full bg-violet-500" animate={{ width: `${scraper.progressPercent}%` }} transition={{ duration: 0.35 }} /></div>
+            </section>
+
             {/* Dashboard Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start w-full">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,0.8fr)_minmax(0,1.7fr)] gap-5 items-start w-full">
           
           {/* Component 1: Start Getting Leads */}
           <motion.div
             initial={{ opacity: 0, x: -30 }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.5 }}
-            className="group relative flex flex-col justify-between p-8 rounded-2xl border border-zinc-800/80 bg-zinc-900/10 backdrop-blur-xl transition-all shadow-xl hover:shadow-[0_0_30px_rgba(124,58,237,0.1)] hover:border-violet-500/20"
+            className="group relative flex flex-col justify-between p-5 rounded-2xl border border-zinc-800/80 bg-zinc-900/10 backdrop-blur-xl transition-all shadow-xl hover:border-violet-500/20"
           >
             <div className="space-y-6">
-              <div className="flex items-center gap-3.5">
-                <div className="p-3 rounded-xl bg-violet-500/10 text-violet-400 border border-violet-500/20">
-                  <Database className="h-6 w-6" />
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-lg bg-violet-500/10 text-violet-400 border border-violet-500/20">
+                  <Database className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-xl font-bold text-white">Start Getting Leads</h3>
+                  <h3 className="text-base font-bold text-white">Input & configuration</h3>
                   <span className="text-[10px] text-zinc-500 font-mono">Dork Generation Setup</span>
                 </div>
               </div>
@@ -561,18 +706,18 @@ export default function Home() {
             initial={{ opacity: 0, x: 30 }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.5 }}
-            className="group relative flex flex-col justify-between p-8 rounded-2xl border border-zinc-800/80 bg-zinc-900/10 backdrop-blur-xl transition-all shadow-xl hover:shadow-[0_0_30px_rgba(16,185,129,0.06)] hover:border-emerald-500/20"
+            className="group relative flex flex-col justify-between p-5 rounded-2xl border border-zinc-800/80 bg-zinc-900/10 backdrop-blur-xl transition-all shadow-xl hover:border-emerald-500/20"
           >
             <div className="absolute top-0 right-0 w-24 h-24 bg-emerald-500/5 blur-xl rounded-full group-hover:bg-emerald-500/10 transition-all pointer-events-none" />
 
             <div className="space-y-5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3.5">
-                  <div className="p-3 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                    <BarChart3 className="h-6 w-6" />
+                  <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                    <BarChart3 className="h-5 w-5" />
                   </div>
                   <div>
-                    <h3 className="text-xl font-bold text-white">Monitoring Dashboard</h3>
+                    <h3 className="text-base font-bold text-white">Crawling & extraction</h3>
                     <span className="text-[10px] text-zinc-500 font-mono">Real-Time Lead Extraction Logs</span>
                   </div>
                 </div>
@@ -585,7 +730,7 @@ export default function Home() {
               </div>
 
               {/* Progress and Estimated Remaining Time */}
-              <div className="space-y-2">
+              <div className="hidden space-y-2">
                 <div className="flex items-center justify-between text-[10px] text-zinc-400 font-mono">
                   <span>Crawl Progress</span>
                   <span>{scraper.progressPercent}%</span>
@@ -611,7 +756,7 @@ export default function Home() {
               )}
 
               {/* Advanced metrics panels */}
-              <div className="grid grid-cols-3 gap-3">
+              <div className="hidden grid grid-cols-3 gap-3">
                 <div className="p-3 bg-zinc-950/40 border border-zinc-800/40 rounded-xl flex flex-col justify-between">
                   <span className="text-[9px] text-zinc-500 uppercase font-semibold flex items-center gap-1"><CheckCircle2 className="h-3 w-3 text-emerald-500" /> Valid</span>
                   <span className="text-base font-bold text-white mt-1 block">{scraper.validEmailsCount}</span>
@@ -628,7 +773,7 @@ export default function Home() {
 
               {/* Diagnostics funnel — makes it obvious WHERE leads are lost
                   (search → businesses → crawl → pages → emails → contactable). */}
-              <div className="p-4 bg-zinc-950/30 border border-zinc-900 rounded-xl">
+              <div className="hidden p-4 bg-zinc-950/30 border border-zinc-900 rounded-xl">
                 <div className="flex items-center gap-1.5 mb-3">
                   <Layers className="h-3.5 w-3.5 text-violet-400" />
                   <span className="text-[10px] font-bold text-zinc-300 uppercase tracking-wider">Scraper Funnel</span>
@@ -716,7 +861,7 @@ export default function Home() {
             initial={{ opacity: 0, x: 30 }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.6 }}
-            className="group relative flex flex-col justify-between p-8 rounded-2xl border border-zinc-800/80 bg-zinc-900/10 backdrop-blur-xl transition-all shadow-xl hover:shadow-[0_0_30px_rgba(59,130,246,0.1)] hover:border-blue-500/20 h-full"
+            className="group relative lg:col-span-2 flex flex-col justify-between p-5 rounded-2xl border border-zinc-800/80 bg-zinc-900/10 backdrop-blur-xl transition-all shadow-xl hover:border-blue-500/20"
           >
             <div className="space-y-5">
               <div className="flex items-center justify-between">
@@ -784,21 +929,214 @@ export default function Home() {
 
         </div>
 
+        <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/35 backdrop-blur-xl px-5 py-4 shadow-xl">
+          <div className="flex items-center justify-between mb-3"><div className="flex items-center gap-2"><Layers className="h-4 w-4 text-violet-300" /><div><h2 className="text-sm font-bold text-white">Scraper funnel</h2><p className="text-[10px] text-zinc-600">Search through saved leads</p></div></div><span className="text-[10px] text-zinc-600">{scraper.failedWebsites ?? 0} failed websites</span></div>
+          <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-1.5">
+            {[
+              ['Search results', scraper.searchResultsFound ?? 0, 'text-sky-300'],
+              ['Businesses', scraper.businessesDiscovered ?? 0, 'text-cyan-300'],
+              ['Websites', scraper.websitesCrawled, 'text-violet-300'],
+              ['Pages', scraper.pagesCrawled ?? 0, 'text-indigo-300'],
+              ['Raw emails', scraper.rawEmailsFound ?? scraper.emailsFound, 'text-amber-300'],
+              ['Valid', scraper.validEmailsCount, 'text-emerald-300'],
+              ['Invalid', scraper.invalidEmailsCount, 'text-red-300'],
+              ['Duplicates', scraper.duplicateEmailsCount, 'text-orange-300'],
+              ['Leads saved', scraper.finalBusinessLeads ?? 0, 'text-emerald-300'],
+            ].map(([label, value, color], index) => (
+              <div key={String(label)} className="relative min-w-0 rounded-lg border border-zinc-800/70 bg-zinc-950/55 px-2.5 py-2">
+                <div className="truncate text-[9px] uppercase tracking-wider text-zinc-600">{label}</div><div className={`mt-1 text-lg font-bold ${color}`}>{value}</div>
+                {index < 8 && <div className="hidden lg:block absolute -right-1.5 top-1/2 h-px w-3 bg-zinc-700" />}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="hidden rounded-2xl border border-zinc-800/80 bg-zinc-900/35 backdrop-blur-xl p-5 shadow-xl">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-violet-300" />
+                <span className="text-[10px] uppercase tracking-[0.2em] font-bold text-zinc-400">Live progress</span>
+              </div>
+              <div className="mt-2 flex items-baseline gap-3">
+                <span className="text-xl font-bold text-white">{currentStage}</span>
+                <span className="text-xs text-zinc-500">{scraper.currentWebsite !== 'None' ? scraper.currentWebsite : 'Waiting for workflow activity'}</span>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="px-4 py-2 rounded-lg bg-zinc-950/50 border border-zinc-800"><div className="text-[9px] uppercase text-zinc-600">Overall</div><div className="text-sm font-bold text-violet-300">{scraper.progressPercent}%</div></div>
+              <div className="px-4 py-2 rounded-lg bg-zinc-950/50 border border-zinc-800"><div className="text-[9px] uppercase text-zinc-600">Websites</div><div className="text-sm font-bold text-sky-300">{scraper.websitesCrawled}/{scraper.businessesDiscovered ?? 0}</div></div>
+              <div className="px-4 py-2 rounded-lg bg-zinc-950/50 border border-zinc-800"><div className="text-[9px] uppercase text-zinc-600">Elapsed</div><div className="text-sm font-bold text-emerald-300">{formatElapsed(elapsedSeconds)}</div></div>
+            </div>
+          </div>
+          <div className="mt-5 flex items-center gap-1">
+            {funnelStages.map((stage, index) => (
+              <div key={stage} className="flex items-center flex-1 min-w-0">
+                <div className={`h-2 w-2 shrink-0 rounded-full border ${index <= currentStageIndex ? 'bg-violet-400 border-violet-300' : 'bg-zinc-800 border-zinc-700'}`} />
+                <span className={`ml-2 text-[10px] truncate ${index === currentStageIndex ? 'text-white font-bold' : index < currentStageIndex ? 'text-violet-300' : 'text-zinc-600'}`}>{stage}</span>
+                {index < funnelStages.length - 1 && <div className={`mx-2 h-px flex-1 ${index < currentStageIndex ? 'bg-violet-500/60' : 'bg-zinc-800'}`} />}
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-zinc-950 border border-zinc-800">
+            <motion.div className="h-full bg-violet-500" animate={{ width: `${scraper.progressPercent}%` }} transition={{ duration: 0.35 }} />
+          </div>
+          <div className="mt-2 flex justify-between text-[10px] text-zinc-600"><span>Current query: {scraper.currentQuery || 'None'}</span><span>ETA {scraper.estimatedTimeRemaining}</span></div>
+        </section>
+
+        {/* Raw email intelligence stays separate from outreach lead rows so invalid and duplicate discoveries remain inspectable. */}
+        <motion.section
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="rounded-2xl border border-zinc-800/80 bg-zinc-900/35 backdrop-blur-xl shadow-xl overflow-hidden"
+        >
+          <div className="p-6 border-b border-zinc-800/70">
+            <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Mail className="h-5 w-5 text-amber-300" />
+                  <h2 className="text-lg font-bold text-white">Email intelligence</h2>
+                </div>
+                <p className="mt-1 text-xs text-zinc-500">Every extracted record is retained before outreach filtering.</p>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 min-w-0">
+                {[
+                  ['Raw found', emailStatsLoaded ? emailStats.raw : scraper.rawEmailsFound ?? scraper.emailsFound, 'text-amber-300'],
+                  ['Valid', emailStatsLoaded ? emailStats.valid : scraper.validEmailsCount, 'text-emerald-300'],
+                  ['Invalid', emailStatsLoaded ? emailStats.invalid : scraper.invalidEmailsCount, 'text-red-300'],
+                  ['Duplicates', emailStatsLoaded ? emailStats.duplicate : scraper.duplicateEmailsCount, 'text-orange-300'],
+                  ['Total records', emailStatsLoaded ? emailStats.raw : scraper.rawEmailsFound ?? scraper.emailsFound, 'text-white'],
+                ].map(([label, value, color]) => (
+                  <div key={String(label)} className="px-3 py-2 rounded-lg bg-zinc-950/60 border border-zinc-800/70 min-w-[88px]">
+                    <div className="text-[9px] uppercase tracking-wider text-zinc-500">{label}</div>
+                    <div className={`mt-1 text-lg font-bold ${color}`}>{value ?? 0}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  ['all', 'All Emails'],
+                  ['valid', 'Valid'],
+                  ['invalid', 'Invalid'],
+                  ['duplicate', 'Duplicates'],
+                  ['without_email', 'Without Email'],
+                ].map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => { setEmailRecordFilter(value as typeof emailRecordFilter); setEmailRecordPage(1); }}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold border ${emailRecordFilter === value
+                      ? 'bg-violet-600/20 text-violet-200 border-violet-500/50'
+                      : 'bg-zinc-950/50 text-zinc-400 border-zinc-800 hover:text-white'
+                      }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative w-full md:w-72">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-600" />
+                <input
+                  value={emailRecordSearch}
+                  onChange={(event) => { setEmailRecordSearch(event.target.value); setEmailRecordPage(1); }}
+                  placeholder="Search email, company, or website"
+                  className="w-full pl-9 pr-3 py-2 rounded-lg bg-zinc-950/70 border border-zinc-800 text-xs text-white placeholder:text-zinc-600 outline-none focus:border-violet-500/50"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[900px] text-left text-xs">
+              <thead className="bg-zinc-950/60 border-b border-zinc-800/70">
+                <tr>
+                  {['Email', 'Validation', 'Source website', 'Found on page', 'Business', ''].map((heading) => (
+                    <th key={heading} className="px-5 py-3 text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">{heading}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/50">
+                {emailRecords.length === 0 ? (
+                  <tr><td colSpan={6} className="px-5 py-10 text-center text-zinc-600">{scraper.spreadsheetId ? 'No email records match this view.' : 'Start a workflow to populate email intelligence.'}</td></tr>
+                ) : emailRecords.map((record) => {
+                  const statusStyle = record.validation_status === 'valid'
+                    ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/20'
+                    : record.validation_status === 'invalid'
+                      ? 'text-red-300 bg-red-500/10 border-red-500/20'
+                      : record.validation_status === 'duplicate'
+                        ? 'text-orange-300 bg-orange-500/10 border-orange-500/20'
+                        : 'text-zinc-400 bg-zinc-800/50 border-zinc-700';
+                  return (
+                    <tr key={record.id} className="hover:bg-zinc-800/20">
+                      <td className="px-5 py-3 font-mono text-zinc-200">{record.email || 'No email discovered'}</td>
+                      <td className="px-5 py-3"><span className={`inline-flex px-2 py-1 rounded-md border text-[10px] font-semibold uppercase ${statusStyle}`}>{record.validation_status.replace('_', ' ')}</span>{record.validation_reason && <span className="block mt-1 text-[10px] text-zinc-600">{record.validation_reason}</span>}</td>
+                      <td className="px-5 py-3 max-w-[220px] truncate text-zinc-400" title={record.source_website}>{record.source_website}</td>
+                      <td className="px-5 py-3 max-w-[220px] truncate text-zinc-500" title={record.source_page || ''}>{record.source_page || 'Not available'}</td>
+                      <td className="px-5 py-3 text-zinc-300">{record.business_name || 'Unknown business'}</td>
+                      <td className="px-5 py-3"><a href={record.source_page || record.source_website} target="_blank" rel="noreferrer" className="text-violet-300 hover:text-violet-200"><ArrowUpRight className="h-4 w-4" /></a></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-zinc-800/70 text-[10px] text-zinc-600">
+            <span>Showing {emailRecords.length} of {emailRecordTotal} matching records</span>
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={emailRecordPage <= 1} onClick={() => setEmailRecordPage((page) => page - 1)} className="rounded border border-zinc-800 px-2 py-1 text-zinc-400 disabled:opacity-30">Previous</button>
+              <span>Page {emailRecordPage} / {emailRecordPages}</span>
+              <button type="button" disabled={emailRecordPage >= emailRecordPages} onClick={() => setEmailRecordPage((page) => page + 1)} className="rounded border border-zinc-800 px-2 py-1 text-zinc-400 disabled:opacity-30">Next</button>
+            </div>
+          </div>
+        </motion.section>
+
         {/* Live Logs Terminal */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.2 }}
-          className="mt-6 p-6 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 backdrop-blur-xl shadow-xl flex flex-col h-[300px]"
+          className={`mt-2 p-4 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 backdrop-blur-xl shadow-xl flex flex-col ${terminalOpen ? 'h-[300px]' : 'h-auto'}`}
         >
-          <div className="flex items-center gap-2 mb-4 pb-4 border-b border-zinc-800/60">
-            <Terminal className="h-5 w-5 text-zinc-400" />
-            <h3 className="text-lg font-bold text-zinc-300 font-mono tracking-wider">LIVE TERMINAL</h3>
+          <div className={`flex items-center justify-between gap-3 ${terminalOpen ? 'mb-3 pb-3 border-b border-zinc-800/60' : ''}`}>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => setTerminalOpen((open) => !open)} className="flex items-center gap-2 text-left">
+                <Terminal className="h-4 w-4 text-zinc-400" />
+                <h3 className="text-sm font-bold text-zinc-300 font-mono tracking-wider">LIVE TERMINAL</h3>
+                <span className="text-[10px] text-zinc-600">{terminalOpen ? 'Collapse' : 'Expand'}</span>
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              {hasUnreadLogs && !autoScrollLogs && (
+                <button
+                  type="button"
+                  onClick={scrollLogsToBottom}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/20"
+                >
+                  <ArrowUpRight className="h-3 w-3 rotate-180" /> New logs
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setAutoScrollLogs((enabled) => !enabled)}
+                aria-pressed={autoScrollLogs}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[10px] font-semibold ${autoScrollLogs
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                  }`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${autoScrollLogs ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
+                Auto-scroll {autoScrollLogs ? 'On' : 'Off'}
+              </button>
+            </div>
           </div>
           
-          <div 
+          {terminalOpen && <div 
             ref={scrollContainerRef}
-            className="flex-1 overflow-y-auto space-y-1.5 font-mono text-[11px] text-zinc-400 pr-2"
+            onScroll={handleLogsScroll}
+            className="flex-1 min-h-0 overflow-y-auto space-y-1.5 font-mono text-[11px] text-zinc-400 pr-2"
           >
             {logs.length === 0 ? (
               <div className="text-zinc-600 italic">Waiting for scraper to start...</div>
@@ -811,7 +1149,7 @@ export default function Home() {
               ))
             )}
             <div ref={logsEndRef} />
-          </div>
+          </div>}
         </motion.div>
           </>
         ) : activeTab === 'campaigns' ? (

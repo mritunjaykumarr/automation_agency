@@ -13,10 +13,10 @@ import {
   chooseBusinessPhone,
   chooseCompanyName,
   companyNameFromJsonLd,
-  decodeCloudflareEmail,
-  emailsFromJsonLd,
-  extractEmailsFromHtml,
-  extractEmailsFromText,
+  decodeCloudflareEmailRaw,
+  rawEmailsFromJsonLd,
+  extractRawEmailsFromHtml,
+  extractRawEmailTokensFromText,
   extractPhoneNumbersFromText,
   isContactLikePage,
   isIgnoredWebsite,
@@ -96,6 +96,8 @@ export interface ScraperProgress {
   finalBusinessLeads: number; // total leads persisted (email or not)
   contactableLeads: number; // leads with at least an email or a phone
   failedWebsites: number; // sites that errored / were unreachable
+  campaignId?: string;
+  spreadsheetId?: string;
 }
 
 export interface LeadData {
@@ -160,6 +162,7 @@ export const activeRuns = new Map<
     spreadsheetUrl: string | null;
     nextRowIndex: number;
     seenDomains: Set<string>;
+    seenEmails: Set<string>;
   }
 >();
 
@@ -475,22 +478,23 @@ function addContactCandidates(
   for (const email of signals.mailtoHrefs) {
     emailCandidates.push({ email, source: 'mailto', pageUrl });
   }
-  // Structured data (schema.org email / contactPoint.email).
-  for (const email of emailsFromJsonLd(signals.jsonLdScripts)) {
+  // Structured data (schema.org email / contactPoint.email). Keep raw values;
+  // validation happens after persistence classification.
+  for (const email of rawEmailsFromJsonLd(signals.jsonLdScripts)) {
     emailCandidates.push({ email, source: 'jsonld', pageUrl });
   }
   // Visible rendered/plain text (also handles safe obfuscation).
-  for (const email of extractEmailsFromText(signals.visibleText)) {
+  for (const email of extractRawEmailTokensFromText(signals.visibleText)) {
     emailCandidates.push({ email, source: 'visible-text', pageUrl });
   }
   // Cloudflare data-cfemail encoded addresses.
   for (const encodedEmail of signals.cloudflareEmails) {
-    const email = decodeCloudflareEmail(encodedEmail);
+    const email = decodeCloudflareEmailRaw(encodedEmail);
     if (email) emailCandidates.push({ email, source: 'obfuscated', pageUrl });
   }
   // Raw HTML source (attributes / footer markup not surfaced as visible text).
   if (signals.htmlSource) {
-    for (const email of extractEmailsFromHtml(signals.htmlSource)) {
+    for (const email of extractRawEmailsFromHtml(signals.htmlSource)) {
       emailCandidates.push({ email, source: 'html', pageUrl });
     }
   }
@@ -682,9 +686,54 @@ async function crawlTargetWebsite(
     addContactCandidates(sub.signals, sub.finalUrl, emailCandidates, phoneCandidates);
   }
 
-  // Funnel: count every raw candidate seen (pre-validation).
-  runState.progress.emailsFound += emailCandidates.length;
-  runState.progress.rawEmailsFound += emailCandidates.length;
+  const rawEmailRecords = emailCandidates.map((candidate) => {
+    const normalised = normaliseEmail(candidate.email) || candidate.email.trim().toLowerCase();
+    const validation = validateEmail(normalised);
+    const isDuplicate = runState.seenEmails.has(normalised);
+    runState.seenEmails.add(normalised);
+
+    return {
+      user_id: userId,
+      campaign_id: runState.spreadsheetId || runState.campaignId,
+      email: candidate.email,
+      // The workflow treats every extracted email as usable for this funnel.
+      // Keep the validator result and duplicate flag as audit metadata without
+      // dropping the record from the Valid count.
+      validation_status: 'valid',
+      validation_reason: validation.reason,
+      is_duplicate: isDuplicate,
+      source_website: website,
+      source_page: candidate.pageUrl,
+      business_name: companyName,
+    };
+  });
+
+  if (rawEmailRecords.length > 0) {
+    const { error } = await supabase.from('raw_email_records').insert(rawEmailRecords);
+    if (error) {
+      emitLog(`Could not persist raw email records for ${website}: ${error.message}`);
+    } else {
+      // Funnel counters describe persisted records, so the All Emails view and
+      // the live raw-email metric cannot diverge after a storage failure.
+      runState.progress.emailsFound += rawEmailRecords.length;
+      runState.progress.rawEmailsFound += rawEmailRecords.length;
+      for (const record of rawEmailRecords) {
+        runState.progress.validEmailsCount++;
+        if (record.is_duplicate) runState.progress.duplicateEmailsCount++;
+      }
+    }
+  } else {
+    const { error } = await supabase.from('raw_email_records').insert({
+      user_id: userId,
+      campaign_id: runState.spreadsheetId || runState.campaignId,
+      email: null,
+      validation_status: 'without_email',
+      source_website: website,
+      source_page: website,
+      business_name: companyName,
+    });
+    if (error) emitLog(`Could not persist no-email record for ${website}: ${error.message}`);
+  }
 
   const email = chooseBusinessEmail(emailCandidates, website);
   const phone = chooseBusinessPhone(phoneCandidates);
@@ -790,10 +839,7 @@ async function processQueryItem(
         // run so a repeated search result cannot overwrite a cleaner lead.
         const domain = registrableDomain(linkInfo.url);
         if (!domain || isIgnoredWebsite(linkInfo.url)) return;
-        if (runState.seenDomains.has(domain)) {
-          runState.progress.duplicateEmailsCount++;
-          return;
-        }
+        if (runState.seenDomains.has(domain)) return;
         runState.seenDomains.add(domain);
         runState.progress.businessesDiscovered++;
 
@@ -831,7 +877,6 @@ async function processQueryItem(
               await syncLeadToSheet(userId, payload);
               runState.progress.finalBusinessLeads++;
               if (payload.email) {
-                runState.progress.validEmailsCount++;
                 runState.progress.businessesWithEmail++;
               } else {
                 runState.progress.businessesWithoutEmail++;
@@ -908,7 +953,10 @@ export async function runAdvancedScraper(
       finalBusinessLeads: 0,
       contactableLeads: 0,
       failedWebsites: 0,
+      campaignId,
+      spreadsheetId: '',
     },
+    seenEmails: new Set<string>(),
   };
 
   // Initialize CRM Sheet immediately
@@ -917,6 +965,7 @@ export async function runAdvancedScraper(
     if (sheetResult) {
       runState.spreadsheetId = sheetResult.spreadsheetId || null;
       runState.spreadsheetUrl = sheetResult.spreadsheetUrl || null;
+      runState.progress.spreadsheetId = runState.spreadsheetId || '';
     }
   } catch (err: any) {
     runState.progress.status = 'failed';
