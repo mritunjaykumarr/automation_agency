@@ -4,12 +4,14 @@ import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '../store/authStore';
 import { motion } from 'framer-motion';
-import { Play, BarChart3, LogOut, Sparkles, Database, Shield, ShieldCheck, Loader2, StopCircle, Clock, Pause, RefreshCw, Globe, Search, Layers, FileSpreadsheet, CheckCircle2, AlertTriangle, Copy, X, MapPin, Terminal, Zap, ArrowUpRight, Bot, Mail, Reply, CalendarDays, Activity } from 'lucide-react';
+import { Play, BarChart3, LogOut, Sparkles, Database, Shield, ShieldCheck, Loader2, StopCircle, Clock, Pause, RefreshCw, Globe, Search, Layers, FileSpreadsheet, FileText, MessageSquare, Settings2, LayoutDashboard, CheckCircle2, AlertTriangle, Copy, X, MapPin, Terminal, Zap, ArrowUpRight, Mail, Activity, Download } from 'lucide-react';
 import { socket } from '../lib/socket';
 import { CollectedData } from '../components/CollectedData';
 import { CountryFlag } from '../components/CountryFlag';
 import { TestModeTab } from '../components/TestModeTab';
 import { LandingPage } from '../components/LandingPage';
+import { AiInsights } from '../components/AiInsightsPanel';
+import type { EmailFilterKey, EmailStatsShape } from '../components/insightsTypes';
 
 interface ScraperState {
   status: 'idle' | 'running' | 'paused' | 'completed' | 'failed' | 'quota_exceeded';
@@ -90,6 +92,7 @@ export default function Home() {
   const [triggerLoading, setTriggerLoading] = useState(false);
   const [scraperError, setScraperError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'scraper' | 'campaigns' | 'test-mode'>('scraper');
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [showRegionModal, setShowRegionModal] = useState(false);
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set(['United Kingdom', 'United States', 'Canada']));
   const [selectedServices, setSelectedServices] = useState<Set<string>>(new Set());
@@ -101,7 +104,6 @@ export default function Home() {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [autoScrollLogs, setAutoScrollLogs] = useState(true);
   const [hasUnreadLogs, setHasUnreadLogs] = useState(false);
-  const [terminalOpen, setTerminalOpen] = useState(true);
   const [emailRecords, setEmailRecords] = useState<RawEmailRecord[]>([]);
   const [emailRecordTotal, setEmailRecordTotal] = useState(0);
   const [emailRecordPage, setEmailRecordPage] = useState(1);
@@ -112,6 +114,55 @@ export default function Home() {
   const [emailRecordSearch, setEmailRecordSearch] = useState('');
   const [workflowStartedAt, setWorkflowStartedAt] = useState<number | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarActiveTab, setSidebarActiveTab] = useState('dashboard');
+
+  const applyEmailFilter = (status: EmailFilterKey) => {
+    setEmailRecordFilter(status);
+    setEmailRecordPage(1);
+  };
+  const loadEmailRecords = async (page: number, status: typeof emailRecordFilter, search: string) => {
+    if (!session?.access_token || !scraper.spreadsheetId) return;
+    try {
+      const params = new URLSearchParams({
+        campaignId: scraper.spreadsheetId || '',
+        status,
+        search,
+        page: String(page),
+        limit: '50',
+      });
+      const res = await fetch(`${BACKEND_URL}/api/scraper/email-results?${params}`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setEmailRecords(data.records || []);
+        setEmailRecordTotal(data.total || 0);
+        setEmailRecordPages(data.totalPages || 1);
+        if (data.stats) {
+          setEmailStats(data.stats);
+          setEmailStatsLoaded(true);
+        }
+      }
+    } catch (error) {
+      console.error('Failed to fetch raw email records:', error);
+    }
+  };
+  const exportEmailCsv = () => {
+    if (emailRecords.length === 0) return;
+    const header = 'email,validation_status,validation_reason,source_website,source_page,business_name,discovered_at';
+    const rows = emailRecords.map((r) => [
+      r.email ?? '', r.validation_status, r.validation_reason ?? '',
+      r.source_website, r.source_page ?? '', r.business_name ?? '', r.discovered_at,
+    ].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','));
+    const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `email-records-${emailRecordFilter}-p${emailRecordPage}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   useEffect(() => {
     if (autoScrollLogs) {
@@ -427,17 +478,25 @@ export default function Home() {
       <div className="absolute top-[30%] left-[40%] w-[600px] h-[600px] rounded-full bg-indigo-500/5 blur-[130px] pointer-events-none" />
 
       {/* Navigation Header */}
-      <header className="z-10 relative flex items-center justify-between px-8 py-5 border-b border-zinc-900 bg-zinc-950/40 backdrop-blur-xl">
-        <div className="flex items-center gap-3">
+      <header className="z-10 relative flex items-center justify-between gap-3 px-4 sm:px-8 py-4 border-b border-zinc-900 bg-zinc-950/40 backdrop-blur-xl">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 border border-zinc-800 transition-all"
+          >
+            <Layers className="h-4 w-4" />
+          </button>
           <motion.div
             initial={{ rotate: -10, scale: 0.9 }}
             animate={{ rotate: 0, scale: 1 }}
             transition={{ duration: 0.5, ease: 'easeOut' }}
-            className="h-9 w-9 flex items-center justify-center rounded-xl bg-gradient-to-tr from-violet-600 to-indigo-500 text-white font-bold text-base shadow-[0_0_20px_rgba(124,58,237,0.3)]"
+            className="h-9 w-9 shrink-0 flex items-center justify-center rounded-xl bg-gradient-to-tr from-violet-600 to-indigo-500 text-white font-bold text-base shadow-[0_0_20px_rgba(124,58,237,0.3)]"
           >
             A
           </motion.div>
-          <span className="font-bold tracking-tight text-white text-lg bg-clip-text text-transparent bg-gradient-to-r from-white via-zinc-200 to-zinc-400">
+          <span className="hidden sm:block font-bold tracking-tight text-white text-lg bg-clip-text text-transparent bg-gradient-to-r from-white via-zinc-200 to-zinc-400">
             AI Automation Agency
           </span>
         </div>
@@ -497,8 +556,58 @@ export default function Home() {
         </div>
       </header>
 
+      {/* Shell: sidebar + main */}
+      <div className="z-10 flex flex-1 min-h-0">
+        <aside className={`${sidebarCollapsed ? 'w-[72px]' : 'w-60'} hidden md:flex shrink-0 flex-col border-r border-zinc-900 bg-zinc-950/60 backdrop-blur-xl transition-all duration-300`}>
+          <nav className="flex-1 space-y-1 overflow-y-auto p-3">
+            {[
+              { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, tab: 'scraper' as const },
+              { id: 'lead-discovery', label: 'Lead Discovery', icon: Search, tab: 'scraper' as const },
+              { id: 'campaigns', label: 'Campaigns', icon: FileText, tab: 'campaigns' as const },
+              { id: 'templates', label: 'Templates', icon: MessageSquare, tab: 'campaigns' as const },
+              { id: 'integrations', label: 'Integrations', icon: Database, tab: 'campaigns' as const },
+              { id: 'analytics', label: 'Analytics', icon: BarChart3, tab: 'scraper' as const },
+              { id: 'settings', label: 'Settings', icon: Settings2, tab: 'test-mode' as const },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                title={item.label}
+                onClick={() => { setSidebarActiveTab(item.id); setActiveTab(item.tab); }}
+                className={`relative flex w-full items-center rounded-xl border px-3 py-2.5 text-[13px] font-medium transition-all ${
+                  sidebarActiveTab === item.id
+                    ? 'bg-violet-600/10 text-violet-200 border-violet-500/25'
+                    : 'text-zinc-400 hover:text-white hover:bg-zinc-900 border-transparent'
+                }`}
+              >
+                <item.icon className={`h-[18px] w-[18px] shrink-0 ${sidebarCollapsed ? 'mx-auto' : 'mr-3'} ${sidebarActiveTab === item.id ? 'text-violet-300' : ''}`} />
+                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                {!sidebarCollapsed && sidebarActiveTab === item.id && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full bg-violet-500" />}
+              </button>
+            ))}
+          </nav>
+          <div className="border-t border-zinc-900 p-3">
+            {!sidebarCollapsed ? (
+              <div className="rounded-xl border border-violet-500/20 bg-gradient-to-br from-violet-600/20 to-violet-600/5 p-3.5">
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">Pro Plan</span>
+                  <span className="rounded bg-violet-500/30 px-1.5 py-0.5 text-[10px] text-violet-200">Active</span>
+                </div>
+                <div className="mb-2 text-[10px] text-zinc-400">Lead Discovery workspace</div>
+                <button type="button" onClick={() => setActiveTab('scraper')} className="w-full rounded-lg bg-violet-600 py-1.5 text-xs font-semibold text-white hover:bg-violet-500">
+                  New Discovery
+                </button>
+              </div>
+            ) : (
+              <button type="button" onClick={() => setSidebarCollapsed(false)} title="Expand sidebar" className="flex w-full items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900 py-3 hover:border-zinc-700">
+                <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
+              </button>
+            )}
+          </div>
+        </aside>
+
       {/* Main Layout Area */}
-      <main className="z-10 flex-1 relative max-w-[1500px] mx-auto w-full px-4 sm:px-6 py-6 flex flex-col gap-5">
+      <main className="flex-1 min-w-0 relative max-w-[1500px] mx-auto w-full px-4 sm:px-6 py-6 flex flex-col gap-5 overflow-y-auto">
         
         {/* Welcome Section */}
         <motion.div
@@ -518,19 +627,19 @@ export default function Home() {
           <div className="flex justify-start lg:justify-end">
             <div className="flex bg-zinc-900/60 border border-zinc-800 p-1 rounded-xl">
               <button
-                onClick={() => setActiveTab('scraper')}
+                onClick={() => { setActiveTab('scraper'); setSidebarActiveTab('lead-discovery'); }}
                 className={`px-6 py-2 text-sm font-bold rounded-lg transition-all ${activeTab === 'scraper' ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(124,58,237,0.3)]' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
               >
                 New Discovery
               </button>
               <button
-                onClick={() => setActiveTab('campaigns')}
+                onClick={() => { setActiveTab('campaigns'); setSidebarActiveTab('campaigns'); }}
                 className={`px-6 py-2 text-sm font-bold rounded-lg transition-all ${activeTab === 'campaigns' ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(124,58,237,0.3)]' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
               >
                 Collected Data
               </button>
               <button
-                onClick={() => setActiveTab('test-mode')}
+                onClick={() => { setActiveTab('test-mode'); setSidebarActiveTab('settings'); }}
                 className={`px-6 py-2 text-sm font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeTab === 'test-mode' ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(124,58,237,0.3)]' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
               >
                 <Zap className="h-4 w-4" />
@@ -1001,16 +1110,22 @@ export default function Home() {
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 min-w-0">
                 {[
-                  ['Raw found', emailStatsLoaded ? emailStats.raw : scraper.rawEmailsFound ?? scraper.emailsFound, 'text-amber-300'],
-                  ['Valid', emailStatsLoaded ? emailStats.valid : scraper.validEmailsCount, 'text-emerald-300'],
-                  ['Invalid', emailStatsLoaded ? emailStats.invalid : scraper.invalidEmailsCount, 'text-red-300'],
-                  ['Duplicates', emailStatsLoaded ? emailStats.duplicate : scraper.duplicateEmailsCount, 'text-orange-300'],
-                  ['Total records', emailStatsLoaded ? emailStats.raw : scraper.rawEmailsFound ?? scraper.emailsFound, 'text-white'],
-                ].map(([label, value, color]) => (
-                  <div key={String(label)} className="px-3 py-2 rounded-lg bg-zinc-950/60 border border-zinc-800/70 min-w-[88px]">
+                  ['Raw found', emailStatsLoaded ? emailStats.raw : scraper.rawEmailsFound ?? scraper.emailsFound, 'text-amber-300', 'all' as EmailFilterKey],
+                  ['Valid', emailStatsLoaded ? emailStats.valid : scraper.validEmailsCount, 'text-emerald-300', 'valid' as EmailFilterKey],
+                  ['Invalid', emailStatsLoaded ? emailStats.invalid : scraper.invalidEmailsCount, 'text-red-300', 'invalid' as EmailFilterKey],
+                  ['Duplicates', emailStatsLoaded ? emailStats.duplicate : scraper.duplicateEmailsCount, 'text-orange-300', 'duplicate' as EmailFilterKey],
+                  ['Total records', emailStatsLoaded ? emailStats.raw + emailStats.withoutEmail : (scraper.rawEmailsFound ?? scraper.emailsFound ?? 0) + (scraper.businessesWithoutEmail ?? 0), 'text-white', 'all' as EmailFilterKey],
+                ].map(([label, value, color, filter]) => (
+                  <button
+                    key={String(label)}
+                    type="button"
+                    onClick={() => applyEmailFilter(filter as EmailFilterKey)}
+                    title={`Filter emails: ${label}`}
+                    className="px-3 py-2 rounded-lg bg-zinc-950/60 border border-zinc-800/70 min-w-[88px] text-left hover:border-violet-500/40 transition-colors"
+                  >
                     <div className="text-[9px] uppercase tracking-wider text-zinc-500">{label}</div>
-                    <div className={`mt-1 text-lg font-bold ${color}`}>{value ?? 0}</div>
-                  </div>
+                    <div className={`mt-1 text-lg font-bold ${color}`}>{(value as number) ?? 0}</div>
+                  </button>
                 ))}
               </div>
             </div>
@@ -1046,6 +1161,15 @@ export default function Home() {
                   className="w-full pl-9 pr-3 py-2 rounded-lg bg-zinc-950/70 border border-zinc-800 text-xs text-white placeholder:text-zinc-600 outline-none focus:border-violet-500/50"
                 />
               </div>
+              <button
+                type="button"
+                onClick={exportEmailCsv}
+                disabled={emailRecords.length === 0}
+                title="Export current email view as CSV"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-800 bg-zinc-950/60 text-[11px] font-semibold text-zinc-300 hover:border-violet-500/40 hover:text-white disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" /> Export CSV
+              </button>
             </div>
           </div>
 
@@ -1093,19 +1217,33 @@ export default function Home() {
           </div>
         </motion.section>
 
-        {/* Live Logs Terminal */}
+        {/* AI Insights & Workflow Intelligence (replaces prominent Live Terminal) */}
+        <AiInsights
+          scraper={scraper}
+          emailStats={emailStats}
+          emailStatsLoaded={emailStatsLoaded}
+          scraperError={scraperError}
+          logs={logs}
+          elapsedSeconds={elapsedSeconds}
+          onFilterEmails={(status: EmailFilterKey) => applyEmailFilter(status)}
+          onRefreshEmails={() => loadEmailRecords(emailRecordPage, emailRecordFilter, emailRecordSearch)}
+          onRestartWorkflow={() => restartWorkflow()}
+          onOpenDiagnostics={() => setDiagnosticsOpen((v: boolean) => !v)}
+        />
+
+        {/* Diagnostics: technical logs preserved in a secondary collapsible panel */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.2 }}
-          className={`mt-2 p-4 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 backdrop-blur-xl shadow-xl flex flex-col ${terminalOpen ? 'h-[300px]' : 'h-auto'}`}
+          className={`mt-2 p-4 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 backdrop-blur-xl shadow-xl flex flex-col ${diagnosticsOpen ? 'h-[300px]' : 'h-auto'}`}
         >
-          <div className={`flex items-center justify-between gap-3 ${terminalOpen ? 'mb-3 pb-3 border-b border-zinc-800/60' : ''}`}>
+          <div className={`flex items-center justify-between gap-3 ${diagnosticsOpen ? 'mb-3 pb-3 border-b border-zinc-800/60' : ''}`}>
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => setTerminalOpen((open) => !open)} className="flex items-center gap-2 text-left">
+              <button type="button" onClick={() => setDiagnosticsOpen((open: boolean) => !open)} className="flex items-center gap-2 text-left">
                 <Terminal className="h-4 w-4 text-zinc-400" />
-                <h3 className="text-sm font-bold text-zinc-300 font-mono tracking-wider">LIVE TERMINAL</h3>
-                <span className="text-[10px] text-zinc-600">{terminalOpen ? 'Collapse' : 'Expand'}</span>
+                <h3 className="text-sm font-bold text-zinc-300 font-mono tracking-wider">DIAGNOSTICS</h3>
+                <span className="text-[10px] text-zinc-600">{diagnosticsOpen ? 'Collapse' : 'Expand'} · {logs.length} events</span>
               </button>
             </div>
             <div className="flex items-center gap-2">
@@ -1133,7 +1271,7 @@ export default function Home() {
             </div>
           </div>
           
-          {terminalOpen && <div 
+          {diagnosticsOpen && <div 
             ref={scrollContainerRef}
             onScroll={handleLogsScroll}
             className="flex-1 min-h-0 overflow-y-auto space-y-1.5 font-mono text-[11px] text-zinc-400 pr-2"
@@ -1158,6 +1296,7 @@ export default function Home() {
           <TestModeTab session={session} />
         )}
       </main>
+      </div>
 
       {/* SaaS Premium Footer */}
       <footer className="z-10 relative py-6 border-t border-zinc-900 text-center text-xs text-zinc-500 bg-zinc-950/20">

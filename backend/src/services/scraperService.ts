@@ -696,10 +696,10 @@ async function crawlTargetWebsite(
       user_id: userId,
       campaign_id: runState.spreadsheetId || runState.campaignId,
       email: candidate.email,
-      // The workflow treats every extracted email as usable for this funnel.
-      // Keep the validator result and duplicate flag as audit metadata without
-      // dropping the record from the Valid count.
-      validation_status: 'valid',
+      // Persist the real validator outcome ('valid' vs 'invalid') and keep
+      // is_duplicate as a separate flag. Every candidate is stored so the
+      // All Emails view stays complete and counts stay consistent.
+      validation_status: validation.isValid ? 'valid' : 'invalid',
       validation_reason: validation.reason,
       is_duplicate: isDuplicate,
       source_website: website,
@@ -718,8 +718,9 @@ async function crawlTargetWebsite(
       runState.progress.emailsFound += rawEmailRecords.length;
       runState.progress.rawEmailsFound += rawEmailRecords.length;
       for (const record of rawEmailRecords) {
-        runState.progress.validEmailsCount++;
         if (record.is_duplicate) runState.progress.duplicateEmailsCount++;
+        else if (record.validation_status === 'invalid') runState.progress.invalidEmailsCount++;
+        else runState.progress.validEmailsCount++;
       }
     }
   } else {

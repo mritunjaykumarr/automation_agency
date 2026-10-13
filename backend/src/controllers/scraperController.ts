@@ -130,14 +130,24 @@ export async function getEmailResults(req: AuthenticatedRequest, res: Response) 
     .eq('user_id', userId)
     .eq('campaign_id', campaignId);
   if (statsError) return res.status(500).json({ error: statsError.message });
-  const stats = (statRows || []).reduce(
-    (result, row) => {
-      if (row.validation_status === 'without_email') {
+  type EmailStatRow = { is_duplicate?: boolean | null; validation_status?: string | null };
+  const stats = ((statRows || []) as EmailStatRow[]).reduce(
+    (result: { raw: number; valid: number; invalid: number; duplicate: number; withoutEmail: number }, row: EmailStatRow) => {
+      const isDup = !!row.is_duplicate;
+      const rowStatus = row.validation_status;
+      if (rowStatus === 'without_email') {
         result.withoutEmail++;
       } else {
+        // Every email-bearing row counts toward raw (All Emails).
         result.raw++;
-        result.valid++;
-        if (row.is_duplicate) result.duplicate++;
+        if (isDup) {
+          result.duplicate++;
+        } else if (rowStatus === 'invalid') {
+          result.invalid++;
+        } else {
+          // 'valid' (or legacy rows without an explicit invalid flag)
+          result.valid++;
+        }
       }
       return result;
     },
@@ -150,7 +160,16 @@ export async function getEmailResults(req: AuthenticatedRequest, res: Response) 
     .eq('campaign_id', campaignId)
     .order('discovered_at', { ascending: false });
 
-  if (status === 'all' || status === 'valid') query = query.neq('validation_status', 'without_email');
+  // Filter contract (must stay aligned with the dashboard):
+  // - all: every stored row (email + without_email), newest first.
+  // - valid: non-duplicate rows whose validation_status is 'valid'.
+  // - invalid: non-duplicate rows whose validation_status is 'invalid'.
+  // - duplicates: every row flagged is_duplicate (whatever its status).
+  // - without_email: rows with no discovered email address.
+  if (status === 'all') {
+    // No extra predicate — every record for this campaign is returned.
+  } else if (status === 'valid') query = query.eq('validation_status', 'valid').eq('is_duplicate', false);
+  else if (status === 'invalid') query = query.eq('validation_status', 'invalid').eq('is_duplicate', false);
   else if (status === 'duplicate') query = query.eq('is_duplicate', true);
   else query = query.eq('validation_status', status);
   if (search) {
@@ -163,11 +182,17 @@ export async function getEmailResults(req: AuthenticatedRequest, res: Response) 
   if (error) return res.status(500).json({ error: error.message });
 
   return res.json({
-    records: (data || []).map((record) =>
-      record.validation_status === 'without_email'
-        ? record
-        : { ...record, validation_status: 'valid' },
-    ),
+    records: ((data || []) as Array<Record<string, unknown>>).map((record) => {
+      const validationStatus = record['validation_status'];
+      const isDuplicate = record['is_duplicate'];
+      // Derive the display status from stored flags so the dashboard can
+      // distinguish Valid / Invalid / Duplicates / Without Email.
+      // Stored rows are 'valid' | 'invalid' | 'without_email' + is_duplicate.
+      if (isDuplicate) return { ...record, validation_status: 'duplicate' };
+      if (validationStatus === 'without_email') return record;
+      if (validationStatus === 'invalid') return { ...record, validation_status: 'invalid' };
+      return { ...record, validation_status: 'valid' };
+    }),
     total: count || 0,
     page,
     limit,
