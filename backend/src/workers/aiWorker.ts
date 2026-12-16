@@ -68,9 +68,15 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
     const allLeads = await getSheetLeads(userId, campaignId);
     totalLeads = allLeads.length;
     // ONLY process pending or previously failed leads
-    const pendingLeads = allLeads.filter(
-      (l) => l.ai_analysis_status === 'Pending' || l.ai_analysis_status === 'Failed' || !l.ai_analysis_status
-    );
+    // 'Analyzing' is included: no other job is active here, so such a row was
+    // left behind by a restart and would otherwise stay stuck forever.
+    const unfinished = allLeads.filter((l) => ['', 'Pending', 'Failed', 'Analyzing'].includes(l.ai_analysis_status || ''));
+    // Analysis exists to write an email, so leads without one do not use AI credits.
+    const pendingLeads = unfinished.filter((l) => l.email && l.email !== 'N/A');
+    for (const lead of unfinished) {
+      if (pendingLeads.includes(lead)) continue;
+      await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [{ range: 'K', values: [['Skipped']] }]);
+    }
 
     if (!pendingLeads || pendingLeads.length === 0) {
       logger.info(`[AIWorker] No pending leads for AI Analysis in campaign ${campaignId}`);
@@ -139,9 +145,12 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
           const page = await context.newPage();
           try {
             const url = lead.website.startsWith('http') ? lead.website : `https://${lead.website}`;
-            await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 12000 });
+            await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
             const renderedText = await page.evaluate(() => document.body?.innerText || '');
             if (renderedText.trim()) scrapedText = renderedText;
+          } catch (pageError: unknown) {
+            // A slow or blocked website must not fail the whole lead.
+            logger.warn(`[AIWorker] Could not open ${lead.website}: ${getErrorMessage(pageError)}`);
           } finally {
             await page.close().catch(() => undefined);
           }
@@ -199,6 +208,10 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
         completedCount,
         failedCount
       );
+    }
+
+    if (!control.isStopped && !control.isPaused && completedCount === 0 && failedCount > 0) {
+      throw new Error(`AI analysis failed for all ${failedCount} leads. Check GROQ_API_KEY and the error column in the sheet.`);
     }
 
     if (!control.isStopped && !control.isPaused) {
@@ -260,7 +273,8 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
         // failed QA) — do not regenerate unless explicitly reset to Pending.
         l.email_generation_status !== 'Ready' &&
         l.email_generation_status !== 'Manual Review' &&
-        (l.email_generation_status === 'Pending' ||
+        // 'Generating' rows were left behind by a restart.
+        (['Pending', 'Generating'].includes(l.email_generation_status) ||
           l.email_generation_status === 'Failed' ||
           !l.email_generation_status)
     );
@@ -381,7 +395,8 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
       await pipelineOrchestrator.onEmailGenerationCompleted(userId, campaignId);
     }
   } catch (err: any) {
-    logger.error(`[AIWorker] Error during Email Generation for campaign ${campaignId}:`, err.message);
+    logger.error(`[AIWorker] Error during Email Generation for campaign ${campaignId}: ${err.message}`);
+    pipelineOrchestrator.updateStageState(userId, campaignId, 'Email Generation', 'failed', 0, 0, 1, 0, err.message);
   } finally {
     activeJobs.delete(controlKey);
   }

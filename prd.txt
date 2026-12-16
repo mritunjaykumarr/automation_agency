@@ -1,7 +1,7 @@
 
 AI Automation Agency – Product Requirements Document (PRD)
 AI MODEL WILL BE GROQ - 
-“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”
+“REMOVED - set GROQ_API_KEY in backend/.env”
 THIS IS THE API 
 Project Overview
 Build a fully automated AI-powered lead generation and outreach platform that enables users to authenticate with Google, automatically discover business leads, generate personalized emails using AI, send bulk outreach campaigns, manage follow-ups, and schedule meetings—all from a centralized dashboard.

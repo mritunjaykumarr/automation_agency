@@ -1,8 +1,8 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middleware/auth';
-import { analyzeWebsite, generateEmailFromAnalysis, generateAIResponse } from '../services/aiEngine';
+import { analyzeWebsite, generateEmailFromAnalysis } from '../services/aiEngine';
+import { messageText } from '../services/replyService';
 import { GmailProvider } from '../services/email/GmailProvider';
-import { CalendlyService } from '../services/calendlyService';
 import {
   createLiveCRMSheet,
   getCampaignSheets,
@@ -117,10 +117,10 @@ export async function dispatchTestEmail(req: AuthenticatedRequest, res: Response
 
     // 2. Fetch website content and analyze with AI
     const scrapedText = await fetchWebsiteText(website);
-    const analysis = await analyzeWebsite(derivedBusinessName, website, scrapedText);
+    const analysis = await analyzeWebsite(derivedBusinessName, website, scrapedText, userId);
 
-    // 3. Generate high-converting cold email (incorporates Founder Mrityy Dev & mritify.online)
-    const { subject, body } = await generateEmailFromAnalysis(derivedBusinessName, website, analysis);
+    // 3. Generate the cold email with the sender's own profile
+    const { subject, body } = await generateEmailFromAnalysis(derivedBusinessName, website, analysis, undefined, userId);
 
     // 4. Record lead in CRM Google Sheet
     const leadData = {
@@ -212,7 +212,7 @@ export async function dispatchTestEmail(req: AuthenticatedRequest, res: Response
       analysis,
     });
   } catch (err: any) {
-    logger.error('[TestMode] Error in dispatchTestEmail:', err);
+    logger.error(`[TestMode] Error in dispatchTestEmail: ${err.message}`);
     res.status(500).json({
       success: false,
       error: err.message || 'Internal server error while processing test email.',
@@ -237,185 +237,44 @@ export async function checkInboxReply(req: AuthenticatedRequest, res: Response) 
   }
 
   try {
-    // 1. Run global user reply check
+    // 1. The normal monitor handles the reply (and answers it) like a real one
     await GmailMonitor.checkRepliesForUser(userId);
+    const before = (await getSheetLeads(userId, spreadsheetId)).find((l) => l.sheet_row_index === Number(rowIndex));
 
-    // 2. Explicitly query Gmail for any unread/recent message from this specific email address
-    const auth = await getAuthenticatedClient(userId);
-    const gmail = google.gmail({ version: 'v1', auth });
-
-    const searchRes = await gmail.users.messages.list({
-      userId: 'me',
-      q: `from:${email}`,
-      maxResults: 5,
-    });
-
-    const messages = searchRes.data.messages || [];
-    let detectedReply: { snippet: string; messageId: string } | null = null;
-
-    if (messages.length > 0 && messages[0]?.id) {
-      // Fetch latest message details using valid Gmail API format 'full'
-      const msgDetails = await gmail.users.messages.get({
-        userId: 'me',
-        id: messages[0].id,
-        format: 'full',
-      });
-
-      let extractedText = msgDetails.data.snippet || '';
-
-      // Try to extract plaintext body if present
-      if (msgDetails.data.payload?.parts) {
-        for (const part of msgDetails.data.payload.parts) {
-          if (part.mimeType === 'text/plain' && part.body?.data) {
-            const decoded = Buffer.from(part.body.data, 'base64').toString('utf-8');
-            if (decoded.trim()) {
-              const splitArr = decoded.split(/\r?\nOn .* wrote:/i);
-              extractedText = (splitArr[0] || decoded).trim();
-              break;
-            }
-          }
-        }
-      } else if (msgDetails.data.payload?.body?.data) {
-        const decoded = Buffer.from(msgDetails.data.payload.body.data, 'base64').toString('utf-8');
-        if (decoded.trim()) {
-          const splitArr = decoded.split(/\r?\nOn .* wrote:/i);
-          extractedText = (splitArr[0] || decoded).trim();
-        }
-      }
-
-      detectedReply = {
-        snippet: extractedText || msgDetails.data.snippet || '',
-        messageId: messages[0]?.id || '',
-      };
-    }
-
-    // 3. If a reply was found directly via search, ensure it's evaluated for Calendly meeting intent
-    if (detectedReply && detectedReply.snippet) {
-      const now = new Date().toISOString();
-      const snippet = detectedReply.snippet;
-
-      // Analyze intent via Groq AI
-      const aiResponse = await generateAIResponse(
-        `The prospect (${email}) replied to our outreach email. Here is their reply: "${snippet}". 
-If they express interest in a call, meeting, demo, or discussing further, output exactly "INTENT: MEETING" on the first line, followed by a proposed polite reply. 
-If they explicitly decline or say remove/unsubscribe, output "INTENT: REJECTED". 
-Otherwise, generate a helpful consultative reply answering their query.`
-      );
-
-      let bookingUrl = '';
-      let meetingBooked = false;
-
-      if (aiResponse.includes('INTENT: MEETING')) {
-        try {
-          const currentUser = await CalendlyService.getCurrentUser();
-          const eventTypes = await CalendlyService.getEventTypes(currentUser.uri);
-          if (eventTypes && eventTypes.length > 0 && eventTypes[0]?.uri) {
-            bookingUrl = await CalendlyService.createSingleUseSchedulingLink(eventTypes[0].uri);
-          } else {
-            bookingUrl = 'https://calendly.com/mritunjaydevv/30min';
-          }
-        } catch (calErr: any) {
-          logger.warn(`[TestMode] Calendly error, fallback to default link: ${calErr.message}`);
-          bookingUrl = 'https://calendly.com/mritunjaydevv/30min';
-        }
-
-        // Send meeting scheduling reply email to the client/prospect
-        const replyHtml = `
-<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; line-height: 1.6; font-size: 15px;">
-  <p style="margin-bottom: 14px;">Hi,</p>
-  <p style="margin-bottom: 14px;">
-    Thank you for getting back to me! I would be delighted to walk you through the free 10-minute video audit and share our redesign recommendations for your website.
-  </p>
-  <p style="margin-bottom: 14px;">
-    Please choose a convenient time directly on my calendar below:
-  </p>
-  <div style="margin: 18px 0 22px;">
-    <a href="${bookingUrl}" style="display: inline-block; background-color: #4f46e5; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 14px; box-shadow: 0 2px 4px rgba(79, 70, 229, 0.2);">
-      📅 Schedule Your 10-Minute Call &rarr;
-    </a>
-  </div>
-  <p style="margin-bottom: 14px; font-size: 13px; color: #6b7280;">
-    Direct booking link: <a href="${bookingUrl}" style="color: #4f46e5;">${bookingUrl}</a>
-  </p>
-  <p style="margin-bottom: 14px;">
-    Feel free to review my recent case studies at <a href="https://mritify.online" style="color: #4f46e5; font-weight: 600;">mritify.online</a> before our call.
-  </p>
-  <div style="margin-top: 20px; padding-top: 14px; border-top: 1px solid #e5e7eb;">
-    <strong style="color: #111827; font-size: 15px;">Mrityy Dev</strong><br/>
-    <span style="color: #6b7280; font-size: 13px;">Founder & Lead Developer</span><br/>
-    <a href="https://mritify.online" style="color: #4f46e5; text-decoration: none; font-size: 13px; font-weight: 600;">mritify.online</a>
-  </div>
-</div>
-`.trim();
-
-        let replySent = false;
-        try {
-          const provider = new GmailProvider();
-          const sendRes = await provider.sendEmail({
-            userId,
-            toEmail: email,
-            subject: 'Re: Quick call regarding your website audit',
-            htmlBody: replyHtml,
-            campaignId: spreadsheetId,
-            leadId: `test-lead-${rowIndex}`,
-            rowIndex: Number(rowIndex),
-          });
-          replySent = sendRes.success;
-          logger.info(`[TestMode] Sent meeting scheduling reply email to ${email}: success=${sendRes.success}`);
-        } catch (sendErr: any) {
-          logger.warn(`[TestMode] Failed to send meeting reply email: ${sendErr.message}`);
-        }
-
-        // Set status to Meeting Requested (waiting for client to book on Calendly)
-        await updateSheetRowColumns(userId, spreadsheetId, Number(rowIndex), [
-          { range: 'X', values: [['Reply Received']] },
-          { range: 'Y', values: [[now]] },
-          { range: 'Z', values: [['Meeting Link Sent']] },
-          { range: 'AE', values: [['Meeting Requested']] },
-          { range: 'AF', values: [[bookingUrl]] },
-          { range: 'AI', values: [[now]] },
-        ]);
-
-        meetingBooked = true;
-
-        io.to(userId).emit('lead:meeting_link_sent', {
-          campaignId: spreadsheetId,
-          leadId: `row-${rowIndex}`,
-          email,
-          link: bookingUrl,
-          status: 'Meeting Requested',
+    // 2. The tester may have opened the reply already, so it is no longer unread.
+    //    Look for it directly, but only once and only after the test was sent.
+    if (before?.sent_time && before.reply_status !== 'Reply Received') {
+      const auth = await getAuthenticatedClient(userId);
+      const gmail = google.gmail({ version: 'v1', auth });
+      const after = Math.floor(new Date(before.sent_time).getTime() / 1000);
+      const found = await gmail.users.messages.list({ userId: 'me', q: `from:${before.email} after:${after} in:inbox`, maxResults: 1 });
+      const id = found.data.messages?.[0]?.id;
+      if (id) {
+        const details = await gmail.users.messages.get({ userId: 'me', id, format: 'full' });
+        const header = (name: string) =>
+          details.data.payload?.headers?.find((h) => h.name?.toLowerCase() === name)?.value || '';
+        const text = messageText(details.data);
+        const outcome = await GmailMonitor.handleReply(userId, spreadsheetId, before, {
+          text,
+          subject: header('subject'),
+          messageId: header('message-id'),
+          threadId: details.data.threadId || undefined,
         });
-      } else if (aiResponse.includes('INTENT: REJECTED')) {
-        await updateSheetRowColumns(userId, spreadsheetId, Number(rowIndex), [
-          { range: 'X', values: [['Reply Received']] },
-          { range: 'Y', values: [[now]] },
-          { range: 'Z', values: [['Not Interested']] },
-          { range: 'AE', values: [['No Meeting']] },
-          { range: 'AI', values: [[now]] },
-        ]);
-      } else {
-        await updateSheetRowColumns(userId, spreadsheetId, Number(rowIndex), [
-          { range: 'X', values: [['Reply Received']] },
-          { range: 'Y', values: [[now]] },
-          { range: 'Z', values: [['Replied']] },
-          { range: 'AI', values: [[now]] },
-        ]);
+        res.json({
+          success: true,
+          replied: true,
+          snippet: text,
+          intent: outcome.intent,
+          meetingStatus: outcome.replySent && outcome.intent === 'MEETING' ? 'Meeting Requested' : 'No Meeting',
+          calendlyUrl: outcome.bookingUrl,
+          replyEmailSent: outcome.replySent,
+          aiResponse: outcome.reply,
+        });
+        return;
       }
-
-      res.json({
-        success: true,
-        replied: true,
-        snippet,
-        intent: meetingBooked ? 'MEETING' : aiResponse.includes('INTENT: REJECTED') ? 'REJECTED' : 'QUESTION',
-        meetingStatus: meetingBooked ? 'Meeting Requested' : 'No Meeting',
-        calendlyUrl: bookingUrl,
-        replyEmailSent: true,
-        aiResponse,
-      });
-      return;
     }
 
-    // 4. If no new message was detected in this call, check current CRM Sheet row status
+    // 3. Report what is in the CRM sheet
     const leads = await getSheetLeads(userId, spreadsheetId);
     const rowLead = leads.find((l) => l.sheet_row_index === Number(rowIndex));
 
@@ -426,6 +285,7 @@ Otherwise, generate a helpful consultative reply answering their query.`
     res.json({
       success: true,
       replied: isReplied,
+      snippet: isReplied ? rowLead?.conversation_status : undefined,
       intent: isMeetingBooked || isMeetingRequested ? 'MEETING' : isReplied ? 'REPLIED' : 'NONE',
       calendlyUrl: rowLead?.calendly_booking || '',
       replyStatus: rowLead?.reply_status || 'No Reply',
@@ -435,7 +295,7 @@ Otherwise, generate a helpful consultative reply answering their query.`
         : 'No reply detected from this email in your Gmail inbox yet.',
     });
   } catch (err: any) {
-    logger.error('[TestMode] Error in checkInboxReply:', err);
+    logger.error(`[TestMode] Error in checkInboxReply: ${err.message}`);
     res.status(500).json({ success: false, error: err.message });
   }
 }
@@ -457,136 +317,28 @@ export async function simulateReply(req: AuthenticatedRequest, res: Response) {
   }
 
   try {
-    const now = new Date().toISOString();
-    logger.info(`[TestMode] Simulating prospect reply for ${email}: "${replyText}"`);
-
-    // 1. Update Sheet row to Reply Received
-    await updateSheetRowColumns(userId, spreadsheetId, Number(rowIndex), [
-      { range: 'X', values: [['Reply Received']] },
-      { range: 'Y', values: [[now]] },
-      { range: 'Z', values: [['Processing']] },
-      { range: 'AI', values: [[now]] },
-    ]);
-
-    io.to(userId).emit('lead:replied', {
-      campaignId: spreadsheetId,
-      leadId: `row-${rowIndex}`,
-      email,
-      snippet: replyText,
-    });
-
-    // 2. Analyze intent with Groq AI
-    const aiResponse = await generateAIResponse(
-      `The prospect (${email}) replied to our outreach email. Here is their reply: "${replyText}". 
-If they express interest in a call, meeting, demo, or discussing further, output exactly "INTENT: MEETING" on the first line, followed by a proposed polite reply. 
-If they explicitly decline or say remove/unsubscribe, output "INTENT: REJECTED". 
-Otherwise, generate a helpful consultative reply answering their query.`
-    );
-
-    let bookingUrl = '';
-    let intent = 'QUESTION';
-
-    if (aiResponse.includes('INTENT: MEETING')) {
-      intent = 'MEETING';
-      try {
-        const currentUser = await CalendlyService.getCurrentUser();
-        const eventTypes = await CalendlyService.getEventTypes(currentUser.uri);
-        if (eventTypes && eventTypes.length > 0 && eventTypes[0]?.uri) {
-          bookingUrl = await CalendlyService.createSingleUseSchedulingLink(eventTypes[0].uri);
-        } else {
-          bookingUrl = 'https://calendly.com/mritunjaydevv/30min';
-        }
-      } catch (calErr: any) {
-        logger.warn(`[TestMode] Calendly generation fallback: ${calErr.message}`);
-        bookingUrl = 'https://calendly.com/mritunjaydevv/30min';
-      }
-
-      // Send email to the prospect with the booking link
-      const replyHtml = `
-<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; line-height: 1.6; font-size: 15px;">
-  <p style="margin-bottom: 14px;">Hi,</p>
-  <p style="margin-bottom: 14px;">
-    Thank you for getting back to me! I would be delighted to walk you through the free 10-minute video audit and share our redesign recommendations for your website.
-  </p>
-  <p style="margin-bottom: 14px;">
-    Please choose a convenient time directly on my calendar below:
-  </p>
-  <div style="margin: 18px 0 22px;">
-    <a href="${bookingUrl}" style="display: inline-block; background-color: #4f46e5; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 14px; box-shadow: 0 2px 4px rgba(79, 70, 229, 0.2);">
-      📅 Schedule Your 10-Minute Call &rarr;
-    </a>
-  </div>
-  <p style="margin-bottom: 14px; font-size: 13px; color: #6b7280;">
-    Direct booking link: <a href="${bookingUrl}" style="color: #4f46e5;">${bookingUrl}</a>
-  </p>
-  <p style="margin-bottom: 14px;">
-    Feel free to review my recent case studies at <a href="https://mritify.online" style="color: #4f46e5; font-weight: 600;">mritify.online</a> before our call.
-  </p>
-  <div style="margin-top: 20px; padding-top: 14px; border-top: 1px solid #e5e7eb;">
-    <strong style="color: #111827; font-size: 15px;">Mrityy Dev</strong><br/>
-    <span style="color: #6b7280; font-size: 13px;">Founder & Lead Developer</span><br/>
-    <a href="https://mritify.online" style="color: #4f46e5; text-decoration: none; font-size: 13px; font-weight: 600;">mritify.online</a>
-  </div>
-</div>
-`.trim();
-
-      try {
-        const provider = new GmailProvider();
-        await provider.sendEmail({
-          userId,
-          toEmail: email,
-          subject: 'Re: Quick call regarding your website audit',
-          htmlBody: replyHtml,
-          campaignId: spreadsheetId,
-          leadId: `test-lead-${rowIndex}`,
-          rowIndex: Number(rowIndex),
-        });
-      } catch (sendErr: any) {
-        logger.warn(`[TestMode] Failed to send simulated meeting reply email: ${sendErr.message}`);
-      }
-
-      await updateSheetRowColumns(userId, spreadsheetId, Number(rowIndex), [
-        { range: 'AE', values: [['Meeting Requested']] },
-        { range: 'AF', values: [[bookingUrl]] },
-        { range: 'Z', values: [['Meeting Link Sent']] },
-        { range: 'AI', values: [[new Date().toISOString()]] },
-      ]);
-
-      io.to(userId).emit('lead:meeting_link_sent', {
-        campaignId: spreadsheetId,
-        leadId: `row-${rowIndex}`,
-        email,
-        link: bookingUrl,
-        status: 'Meeting Requested',
-      });
-    } else if (aiResponse.includes('INTENT: REJECTED')) {
-      intent = 'REJECTED';
-      await updateSheetRowColumns(userId, spreadsheetId, Number(rowIndex), [
-        { range: 'Z', values: [['Not Interested']] },
-        { range: 'AE', values: [['No Meeting']] },
-        { range: 'AI', values: [[new Date().toISOString()]] },
-      ]);
-    } else {
-      intent = 'QUESTION';
-      await updateSheetRowColumns(userId, spreadsheetId, Number(rowIndex), [
-        { range: 'Z', values: [['Replied']] },
-        { range: 'AI', values: [[new Date().toISOString()]] },
-      ]);
+    logger.info(`[TestMode] Simulating prospect reply for ${email}`);
+    const lead = (await getSheetLeads(userId, spreadsheetId)).find((l) => l.sheet_row_index === Number(rowIndex));
+    if (!lead) {
+      res.status(404).json({ error: 'Test lead row not found in sheet' });
+      return;
     }
+    const outcome = await GmailMonitor.handleReply(userId, spreadsheetId, lead, { text: String(replyText) });
 
     res.json({
       success: true,
-      intent,
+      replied: true,
+      intent: outcome.intent,
       replyText,
-      calendlyUrl: bookingUrl,
-      meetingStatus: intent === 'MEETING' ? 'Meeting Requested' : 'No Meeting',
-      replyEmailSent: intent === 'MEETING',
-      aiResponse,
+      calendlyUrl: outcome.bookingUrl,
+      meetingStatus: outcome.replySent && outcome.intent === 'MEETING' ? 'Meeting Requested' : 'No Meeting',
+      replyEmailSent: outcome.replySent,
+      aiResponse: outcome.reply,
       spreadsheetId,
       rowIndex: Number(rowIndex),
     });
   } catch (err: any) {
-    logger.error('[TestMode] Error in simulateReply:', err);
+    logger.error(`[TestMode] Error in simulateReply: ${err.message}`);
     res.status(500).json({ success: false, error: err.message });
   }
 }
@@ -629,7 +381,7 @@ export async function confirmMeetingBooking(req: AuthenticatedRequest, res: Resp
       message: 'Meeting status successfully updated to Calendly Booked in CRM Google Sheet.',
     });
   } catch (err: any) {
-    logger.error('[TestMode] Error in confirmMeetingBooking:', err);
+    logger.error(`[TestMode] Error in confirmMeetingBooking: ${err.message}`);
     res.status(500).json({ success: false, error: err.message });
   }
 }
@@ -664,7 +416,7 @@ export async function getTestStatus(req: AuthenticatedRequest, res: Response) {
       lead: targetLead,
     });
   } catch (err: any) {
-    logger.error('[TestMode] Error in getTestStatus:', err);
+    logger.error(`[TestMode] Error in getTestStatus: ${err.message}`);
     res.status(500).json({ success: false, error: err.message });
   }
 }

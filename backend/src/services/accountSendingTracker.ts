@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { loadUserSettings, saveUserSettings } from './userSettingsStore';
 import { logger } from '../utils/logger';
 import { io } from '../index';
 
@@ -9,6 +9,7 @@ export interface AccountSendingConfig {
   sendDelaySeconds: number;    // Default: 30
   cooldownHours: number;       // Default: 24
   emailsSentToday: number;
+  windowStartTime?: string | undefined; // first email of the current 24 hours
   lastSentTime?: string | undefined;
   cooldownStartTime?: string | undefined;
   nextAvailableTime?: string | undefined;
@@ -20,6 +21,29 @@ class AccountSendingTracker {
   // In-memory store per user ID
   private trackerMap = new Map<string, AccountSendingConfig>();
 
+  private defaultConfig(userId: string): AccountSendingConfig {
+    const number = (value: string | undefined, fallback: number) => {
+      const parsed = parseInt(value || '', 10);
+      return parsed > 0 ? parsed : fallback;
+    };
+    return {
+      userId,
+      dailyLimit: number(process.env.DEFAULT_DAILY_LIMIT || process.env.DAILY_EMAIL_LIMIT, 5),
+      sendDelaySeconds: number(process.env.EMAIL_SEND_DELAY_SECONDS, 30),
+      cooldownHours: 24,
+      emailsSentToday: 0,
+      isCooldownActive: false,
+      currentSendingStatus: 'idle',
+    };
+  }
+
+  private persist(config: AccountSendingConfig) {
+    const { dailyLimit, sendDelaySeconds, cooldownHours, emailsSentToday, windowStartTime, lastSentTime, cooldownStartTime, nextAvailableTime, isCooldownActive } = config;
+    void saveUserSettings(config.userId, {
+      sending: { dailyLimit, sendDelaySeconds, cooldownHours, emailsSentToday, windowStartTime, lastSentTime, cooldownStartTime, nextAvailableTime, isCooldownActive },
+    });
+  }
+
   /**
    * Initializes or fetches tracker for a user
    */
@@ -28,32 +52,14 @@ class AccountSendingTracker {
 
     if (!config) {
       // Default configuration
-      config = {
-        userId,
-        dailyLimit: parseInt(process.env.DEFAULT_DAILY_LIMIT || process.env.DAILY_EMAIL_LIMIT || '5', 10),
-        sendDelaySeconds: parseInt(process.env.EMAIL_SEND_DELAY_SECONDS || '30', 10),
-        cooldownHours: 24,
-        emailsSentToday: 0,
-        isCooldownActive: false,
-        currentSendingStatus: 'idle',
-      };
+      config = this.defaultConfig(userId);
 
-      // Attempt to load saved preferences / email from database
-      try {
-        const { data: userToken } = await supabase
-          .from('user_tokens')
-          .select('*')
-          .eq('user_id', userId)
-          .single();
-
-        if (userToken) {
-          if (userToken.user_email) {
-            config.gmailEmail = userToken.user_email;
-          }
-        }
-      } catch (err: any) {
-        logger.warn(`Could not load user_tokens for tracker ${userId}: ${err.message}`);
-      }
+      // Load what was saved before the last restart. Without this, every restart
+      // set "sent today" back to 0 and the daily limit could be exceeded.
+      const saved = (await loadUserSettings(userId))?.sending;
+      const alreadyLoaded = this.trackerMap.get(userId);
+      if (alreadyLoaded) return alreadyLoaded;
+      if (saved) Object.assign(config, saved, { userId });
 
       this.trackerMap.set(userId, config);
     }
@@ -70,15 +76,7 @@ class AccountSendingTracker {
     userId: string,
     updates: { dailyLimit?: number | undefined; sendDelaySeconds?: number | undefined; cooldownHours?: number | undefined }
   ): AccountSendingConfig {
-    const config = this.trackerMap.get(userId) || {
-      userId,
-      dailyLimit: 5,
-      sendDelaySeconds: 30,
-      cooldownHours: 24,
-      emailsSentToday: 0,
-      isCooldownActive: false,
-      currentSendingStatus: 'idle',
-    };
+    const config = this.trackerMap.get(userId) || this.defaultConfig(userId);
 
     if (typeof updates.dailyLimit === 'number' && updates.dailyLimit > 0) {
       config.dailyLimit = updates.dailyLimit;
@@ -106,17 +104,10 @@ class AccountSendingTracker {
    * Resets active cooldown and emails sent counter immediately (for manual user override or testing)
    */
   public resetCooldown(userId: string): AccountSendingConfig {
-    const config = this.trackerMap.get(userId) || {
-      userId,
-      dailyLimit: 5,
-      sendDelaySeconds: 30,
-      cooldownHours: 24,
-      emailsSentToday: 0,
-      isCooldownActive: false,
-      currentSendingStatus: 'idle',
-    };
+    const config = this.trackerMap.get(userId) || this.defaultConfig(userId);
 
     config.emailsSentToday = 0;
+    config.windowStartTime = undefined;
     config.isCooldownActive = false;
     config.cooldownStartTime = undefined;
     config.nextAvailableTime = undefined;
@@ -152,6 +143,7 @@ class AccountSendingTracker {
       if (config) {
         config.isCooldownActive = false;
         config.emailsSentToday = 0;
+        config.windowStartTime = undefined;
         config.cooldownStartTime = undefined;
         config.nextAvailableTime = undefined;
         config.currentSendingStatus = 'idle';
@@ -198,8 +190,10 @@ class AccountSendingTracker {
    * Records a successful email send for an account
    */
   public recordSend(config: AccountSendingConfig): { reachedLimit: boolean } {
+    this.evaluateCooldown(config);
     config.emailsSentToday++;
     config.lastSentTime = new Date().toISOString();
+    config.windowStartTime ??= config.lastSentTime;
     logger.info(`[AccountTracker] User ${config.userId} sent email (${config.emailsSentToday}/${config.dailyLimit})`);
 
     let reachedLimit = false;
@@ -237,6 +231,13 @@ class AccountSendingTracker {
    * Evaluates if active cooldown has expired
    */
   private evaluateCooldown(config: AccountSendingConfig) {
+    // Below the limit the counter used to grow for days until it hit the limit.
+    const windowAge = config.windowStartTime ? Date.now() - new Date(config.windowStartTime).getTime() : 0;
+    if (!config.isCooldownActive && windowAge >= 24 * 60 * 60 * 1000) {
+      config.emailsSentToday = 0;
+      config.windowStartTime = undefined;
+      this.broadcastUpdate(config.userId, config);
+    }
     if (config.isCooldownActive && config.nextAvailableTime) {
       const now = Date.now();
       const expiry = new Date(config.nextAvailableTime).getTime();
@@ -245,6 +246,7 @@ class AccountSendingTracker {
         logger.info(`[AccountTracker] 24-hour cooldown expired for ${config.userId}. Resetting daily counter.`);
         config.isCooldownActive = false;
         config.emailsSentToday = 0;
+        config.windowStartTime = undefined;
         config.cooldownStartTime = undefined;
         config.nextAvailableTime = undefined;
         config.currentSendingStatus = 'idle';
@@ -265,6 +267,7 @@ class AccountSendingTracker {
    * Broadcasts account sending status to user
    */
   private broadcastUpdate(userId: string, config: AccountSendingConfig) {
+    this.persist(config);
     io.to(userId).emit('account:sending_config_updated', {
       gmailAccount: config.gmailEmail || 'Authenticated Gmail Account',
       emailsSentToday: config.emailsSentToday,

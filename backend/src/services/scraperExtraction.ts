@@ -41,6 +41,17 @@ const IGNORED_DOMAINS = [
   'github.com',
   'example.com',
   'test.com',
+  // Directories, marketplaces and review sites: these are not the business itself.
+  'yell.com', 'bark.com', 'thumbtack.com', 'angi.com', 'angieslist.com', 'homeadvisor.com', 'houzz.com',
+  'trustpilot.com', 'checkatrade.com', 'trustatrader.com', 'mybuilder.com', 'ratedpeople.com', 'bbb.org',
+  'mapquest.com', 'foursquare.com', 'clutch.co', 'goodfirms.co', 'sortlist.com', 'designrush.com', 'upcity.com',
+  'expertise.com', 'threebestrated.com', 'threebestrated.ca', 'threebestrated.co.uk', 'yellowpages.ca',
+  'homestars.com', 'kijiji.ca', 'craigslist.org', 'gumtree.com', 'etsy.com', 'walmart.com', 'target.com',
+  'amazon.co.uk', 'amazon.ca', 'ebay.co.uk', 'ebay.ca', 'healthgrades.com', 'zocdoc.com', 'webmd.com',
+  'opencare.com', 'ratemds.com', 'whatclinic.com', 'nhs.uk', 'avvo.com', 'justia.com', 'findlaw.com', 'lawyers.com',
+  'martindale.com', 'superlawyers.com', 'legal500.com', 'forbes.com', 'nytimes.com', 'theguardian.com', 'bbc.co.uk',
+  'timeout.com', 'tiktok.com', 'google.com', 'apple.com', 'microsoft.com', 'statista.com', 'ibisworld.com',
+  'crunchbase.com', 'zoominfo.com', 'dnb.com', 'manta.com', 'chamberofcommerce.com', 'cylex-uk.co.uk', 'gov.uk',
   'localhost',
 ];
 
@@ -57,6 +68,15 @@ const FREE_EMAIL_DOMAINS = new Set([
   'protonmail.com',
   'aol.com',
 ]);
+
+// Addresses that appear in page code or templates but never reach the business.
+const JUNK_EMAIL_DOMAINS = [
+  'sentry.io', 'wixpress.com', 'sentry-next.wixpress.com', 'domain.com', 'yourdomain.com', 'email.com', 'mysite.com',
+  'yoursite.com', 'website.com', 'company.com', 'yourcompany.com', 'example.org', 'example.net', 'sample.com',
+  'schema.org', 'w3.org', 'godaddy.com', 'squarespace.com', 'wix.com', 'wordpress.com', 'wordpress.org', 'shopify.com',
+  'cloudflare.com', 'jquery.com', 'sentry.wixpress.com',
+];
+const PLACEHOLDER_LOCAL_PARTS = /^(your|you|yourname|your\.name|youremail|your-email|name|email|user|username|someone|john\.?doe|jane\.?doe|firstname|first\.last)$/i;
 
 const MULTI_PART_PUBLIC_SUFFIXES = new Set([
   'co.uk',
@@ -159,6 +179,8 @@ export function normaliseEmail(value: string): string | null {
   const [localPart, domain] = email.split('@');
   if (!localPart || !domain || localPart.length > 64 || domain.length > 253) return null;
   if (NO_REPLY_PATTERN.test(localPart) || isIgnoredWebsite(domain)) return null;
+  if (JUNK_EMAIL_DOMAINS.some((junk) => domain === junk || domain.endsWith(`.${junk}`))) return null;
+  if (PLACEHOLDER_LOCAL_PARTS.test(localPart)) return null;
   // Reject asset filenames that look like emails (e.g. "icon@2x.png",
   // "sprite@3x.svg") — common when scanning raw HTML for retina image sources.
   if (
@@ -313,7 +335,24 @@ export function decodeCloudflareEmail(encoded: string): string | null {
   return decoded ? normaliseEmail(decoded) : null;
 }
 
+/** Decodes the HTML entities that commonly hide or distort addresses and names. */
+export function decodeHtmlEntities(text: string): string {
+  const named: Record<string, string> = {
+    amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', commat: '@', period: '.', ndash: '\u2013', mdash: '\u2014', rsquo: '\u2019',
+  };
+  return text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]+));/gi, (whole, hex, dec, name) => {
+    if (name) return named[String(name).toLowerCase()] ?? whole;
+    const code = hex ? Number.parseInt(hex, 16) : Number(dec);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
 export function chooseBusinessEmail(candidates: EmailCandidate[], website: string): string | null {
+  return rankBusinessEmails(candidates, website)[0] ?? null;
+}
+
+/** All usable contact addresses for a business, best first. */
+export function rankBusinessEmails(candidates: EmailCandidate[], website: string): string[] {
   const companyDomain = registrableDomain(website);
   const best = new Map<string, number>();
 
@@ -325,11 +364,12 @@ export function chooseBusinessEmail(candidates: EmailCandidate[], website: strin
     const isFreeEmail = FREE_EMAIL_DOMAINS.has(email.split('@')[1] || '');
     const isDirectContact = candidate.source === 'mailto' || isContactLikePage(candidate.pageUrl);
 
-    // An unrelated email in a testimonial, embedded map, or partner widget is not a lead contact.
-    // We rely on the scoring system to pick the best one instead of strictly skipping.
+    // An address on an unrelated company domain (web designer credit, partner,
+    // testimonial) is only trusted when the site clearly presents it as a contact.
+    if (!isCompanyEmail && !isFreeEmail && !isDirectContact && candidate.source !== 'jsonld') continue;
 
     const localPart = email.split('@')[0] || '';
-    let score = isCompanyEmail ? 100 : 50;
+    let score = isCompanyEmail ? 100 : isFreeEmail ? 50 : 30;
     if (candidate.source === 'mailto') score += 30;
     if (isContactLikePage(candidate.pageUrl)) score += 20;
     if (/^(info|contact|hello|sales|enquiries|inquiries|support|office|admin|team)$/i.test(localPart)) score += 15;
@@ -339,8 +379,8 @@ export function chooseBusinessEmail(candidates: EmailCandidate[], website: strin
   }
 
   return [...best.entries()]
-    .sort(([firstEmail, firstScore], [secondEmail, secondScore]) => secondScore - firstScore || firstEmail.localeCompare(secondEmail))[0]
-    ?.[0] ?? null;
+    .sort(([firstEmail, firstScore], [secondEmail, secondScore]) => secondScore - firstScore || firstEmail.localeCompare(secondEmail))
+    .map(([email]) => email);
 }
 
 export function normalisePhone(value: string): string | null {
@@ -425,7 +465,7 @@ export function chooseBusinessPhone(candidates: PhoneCandidate[]): string | null
 
 function cleanCompanyName(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const name = value.replace(/\s+/g, ' ').trim();
+  const name = decodeHtmlEntities(value).replace(/\s+/g, ' ').trim();
   if (name.length < 2 || name.length > 160 || /[@<>]/.test(name)) return null;
   return name;
 }
@@ -536,7 +576,10 @@ function resolveHref(href: string, baseUrl: string): string | null {
  * Mirrors the shape the Playwright path collects so both feed the same
  * candidate-extraction logic.
  */
-export function parseHtmlSignals(html: string, baseUrl: string): HtmlSignals {
+export function parseHtmlSignals(rawHtml: string, baseUrl: string): HtmlSignals {
+  // Entity-encoded addresses ("info&#64;shop.com") are a common anti-spam trick.
+  // Only the at sign and dot are decoded here, so the markup itself cannot change.
+  const html = rawHtml.replace(/&(?:#0*64|#x0*40|commat);/gi, '@').replace(/&(?:#0*46|#x0*2e|period);/gi, '.');
   const jsonLdScripts: string[] = [];
   for (const match of html.matchAll(
     /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
@@ -556,6 +599,10 @@ export function parseHtmlSignals(html: string, baseUrl: string): HtmlSignals {
 
   const cloudflareEmails: string[] = [];
   for (const match of html.matchAll(/data-cfemail=["']([a-f0-9]+)["']/gi)) {
+    if (match[1]) cloudflareEmails.push(match[1]);
+  }
+
+  for (const match of html.matchAll(/\/cdn-cgi\/l\/email-protection#([a-f0-9]+)/gi)) {
     if (match[1]) cloudflareEmails.push(match[1]);
   }
 

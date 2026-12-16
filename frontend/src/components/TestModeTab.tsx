@@ -29,6 +29,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { socket } from '../lib/socket';
+import { BACKEND_URL } from '../lib/api';
 
 interface TestModeTabProps {
   session: any;
@@ -67,7 +68,7 @@ interface ReplyResult {
 }
 
 export function TestModeTab({ session }: TestModeTabProps) {
-  const API_BASE = process.env.NEXT_PUBLIC_API_BASE || 'http://localhost:5000';
+  const API_BASE = BACKEND_URL;
 
   // Form State
   const [email, setEmail] = useState<string>('');
@@ -88,7 +89,7 @@ export function TestModeTab({ session }: TestModeTabProps) {
   // Reply Step State
   const [replyMode, setReplyMode] = useState<'simulate' | 'inbox'>('simulate');
   const [customReplyText, setCustomReplyText] = useState<string>(
-    "Hi Mrityy, your portfolio work looks impressive. We'd love to schedule a 15-minute intro call this Thursday to discuss our website."
+    "Hi, your portfolio work looks impressive. We'd love to schedule a 15-minute intro call this Thursday to discuss our website."
   );
   const [isCheckingReply, setIsCheckingReply] = useState<boolean>(false);
   const [isSimulatingReply, setIsSimulatingReply] = useState<boolean>(false);
@@ -191,7 +192,7 @@ export function TestModeTab({ session }: TestModeTabProps) {
 
     try {
       setTimeout(() => setDispatchStageText('Step 2/4: Groq AI analyzing website weaknesses...'), 1200);
-      setTimeout(() => setDispatchStageText('Step 3/4: Generating high-converting copy (Mrityy Dev / mritify.online)...'), 2800);
+      setTimeout(() => setDispatchStageText('Step 3/4: Generating high-converting copy...'), 2800);
       setTimeout(() => setDispatchStageText('Step 4/4: Logging to Google Sheets CRM & dispatching via Gmail...'), 4500);
 
       const res = await fetch(`${API_BASE}/api/test-mode/dispatch`, {
@@ -545,11 +546,11 @@ export function TestModeTab({ session }: TestModeTabProps) {
             <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-400">
               <div className="flex items-center gap-1.5">
                 <Check className="h-3.5 w-3.5 text-emerald-400" />
-                <span>Founder: Mrityy Dev</span>
+                <span>Sent as your profile</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <Check className="h-3.5 w-3.5 text-emerald-400" />
-                <span>mritify.online Portfolio CTA</span>
+                <span>Portfolio link</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <Check className="h-3.5 w-3.5 text-emerald-400" />
@@ -717,7 +718,7 @@ export function TestModeTab({ session }: TestModeTabProps) {
                           type="button"
                           onClick={() => {
                             const text =
-                              "Hi Mrityy, your portfolio work looks impressive. We'd love to schedule a 15-minute intro call this Thursday to discuss our website.";
+                              "Hi, your portfolio work looks impressive. We'd love to schedule a 15-minute intro call this Thursday to discuss our website.";
                             setCustomReplyText(text);
                             handleSimulateReply(text);
                           }}
@@ -817,7 +818,7 @@ export function TestModeTab({ session }: TestModeTabProps) {
                         <h5 className="text-xs font-bold text-white">How to test via real Gmail:</h5>
                         <ol className="text-xs text-zinc-400 list-decimal list-inside space-y-1">
                           <li>Open your email client ({dispatchResult.email}).</li>
-                          <li>Find the email from Mrityy Dev with subject &quot;{dispatchResult.subject}&quot;.</li>
+                          <li>Find the email with subject &quot;{dispatchResult.subject}&quot;.</li>
                           <li>Reply directly saying: &quot;Let&apos;s book a call this week!&quot;</li>
                           <li>Click the button below to fetch and process your real reply.</li>
                         </ol>

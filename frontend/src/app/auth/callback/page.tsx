@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
+import { BACKEND_URL } from '@/lib/api';
 
 export default function AuthCallback() {
   const router = useRouter();
@@ -24,12 +25,13 @@ export default function AuthCallback() {
       if (session) {
         const providerToken = session.provider_token;
         const providerRefreshToken = session.provider_refresh_token;
-        const expiry = session.expires_at ? session.expires_at * 1000 : null;
+        // Google access tokens last one hour. The session's own expiry can be longer,
+        // which made the server keep using a Google token that had already ended.
+        const expiry = Date.now() + 55 * 60 * 1000;
 
         if (providerToken) {
           try {
-            const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000';
-            const res = await fetch(`${backendUrl}/api/auth/store-tokens`, {
+            const res = await fetch(`${BACKEND_URL}/api/auth/store-tokens`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',

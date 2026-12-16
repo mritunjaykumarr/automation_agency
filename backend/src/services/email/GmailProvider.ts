@@ -8,6 +8,9 @@ import {
 } from './EmailProvider';
 import { logger } from '../../utils/logger';
 
+/** Line breaks in a header value would let it add extra headers. */
+const oneLine = (value: string) => value.replace(/[\r\n]+/g, ' ').trim();
+
 export class GmailProvider implements EmailProvider {
   public name = 'Gmail';
 
@@ -81,8 +84,8 @@ export class GmailProvider implements EmailProvider {
       rawMsg.includes('invalid_grant') ||
       rawMsg.includes('token expired') ||
       rawMsg.includes('unauthorized') ||
-      rawMsg.includes('auth') ||
-      reason === 'authError';
+      code === 'GOOGLE_REAUTH_REQUIRED' ||
+      reason === 'autherror';
 
     if (isAuthError) {
       return {
@@ -95,7 +98,7 @@ export class GmailProvider implements EmailProvider {
     }
 
     // 5. Permission Error
-    if (code === 403 && (reason === 'insufficientpermissions' || rawMsg.includes('insufficient permissions') || rawMsg.includes('forbidden'))) {
+    if (code === 403 && (reason === 'insufficientpermissions' || rawMsg.includes('insufficient permissions') || rawMsg.includes('insufficient authentication scopes') || rawMsg.includes('forbidden'))) {
       return {
         category: 'PERMISSION_ERROR',
         isFatalForAccount: true,
@@ -162,17 +165,20 @@ export class GmailProvider implements EmailProvider {
       // Build RFC 2822 MIME message with proper header/body delimiter
       const utf8Subject = `=?utf-8?B?${Buffer.from(options.subject || 'Inquiry', 'utf-8').toString('base64')}?=`;
       const headers = [
-        `To: ${options.toEmail}`,
-        options.fromName ? `From: "${options.fromName}" <me>` : `From: me`,
+        // No From header: Gmail adds the account's real name and address.
+        `To: ${oneLine(options.toEmail)}`,
         `Subject: ${utf8Subject}`,
-        options.replyTo ? `Reply-To: ${options.replyTo}` : '',
+        options.replyTo ? `Reply-To: ${oneLine(options.replyTo)}` : '',
+        options.inReplyTo ? `In-Reply-To: ${oneLine(options.inReplyTo)}` : '',
+        options.inReplyTo ? `References: ${oneLine(options.inReplyTo)}` : '',
         `MIME-Version: 1.0`,
         `Content-Type: text/html; charset=utf-8`,
         `Content-Transfer-Encoding: base64`,
       ].filter(Boolean);
 
       const bodyContent = options.htmlBody || '<p>Hello,</p>';
-      const encodedBody = Buffer.from(bodyContent, 'utf-8').toString('base64');
+      // Lines longer than 76 characters break the email standard.
+      const encodedBody = Buffer.from(bodyContent, 'utf-8').toString('base64').replace(/(.{76})/g, '$1\r\n');
       const rawEmail = `${headers.join('\r\n')}\r\n\r\n${encodedBody}`;
 
       // Base64URL encode for Gmail API
@@ -220,6 +226,7 @@ export class GmailProvider implements EmailProvider {
         userId: 'me',
         requestBody: {
           raw: rawMessage,
+          ...(options.threadId ? { threadId: options.threadId } : {}),
         },
       });
 

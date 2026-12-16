@@ -1,0 +1,478 @@
+/**
+ * A complete run against simulated services: search, websites, database,
+ * Google Sheets, Gmail, Groq and Calendly. No account, key or network is used,
+ * and no email can leave this test. The database stand-in checks every column
+ * name against supabase/setup.sql.
+ */
+Object.assign(process.env, {
+  NODE_ENV: 'test',
+  SUPABASE_URL: 'http://supabase.test',
+  SUPABASE_SERVICE_ROLE_KEY: 'test',
+  SERPER_API_KEY: 'test',
+  GROQ_API_KEY: 'test',
+  CALENDLY_API_TOKEN: 'test',
+  GOOGLE_CLIENT_ID: 'test',
+  GOOGLE_CLIENT_SECRET: 'test',
+  TRACKING_SECRET: 'test',
+  BACKEND_URL: 'http://localhost:5000',
+  N8N_WEBHOOK_URL: '',
+  DEFAULT_DAILY_LIMIT: '5',
+  EMAIL_SEND_DELAY_SECONDS: '1',
+  AUTO_REPLY_QUESTIONS: '',
+  SERPER_BASE_URL: 'https://google.serper.dev',
+  PLAYWRIGHT_BROWSERS_PATH: '/none', // no browser: the run has to manage without one
+});
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import dns from 'node:dns/promises';
+
+type Row = Record<string, any>;
+const realFetch = globalThis.fetch;
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+
+// ---------- Database ---------------------------------------------------------
+const setupSql = fs.readFileSync(path.join(__dirname, '../../../supabase/setup.sql'), 'utf8');
+const columns: Record<string, Set<string>> = {};
+for (const [, table, body] of setupSql.matchAll(/CREATE TABLE IF NOT EXISTS public\.(\w+) \(([\s\S]*?)\n\);/g)) {
+  columns[table!] = new Set([...body!.matchAll(/^\s{4}([a-z_]+)\s/gm)].map((m) => m[1]!));
+}
+for (const [, name] of setupSql.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)) columns.leads!.add(name!);
+
+const db: Record<string, Row[]> = { leads: [], raw_email_records: [], user_tokens: [], user_settings: [], user_profiles: [] };
+const missingTables = new Set<string>();
+let nextId = 1;
+
+function database(url: URL, init: RequestInit): Response {
+  const table = url.pathname.split('/').pop()!;
+  const method = init.method || 'GET';
+  const headers = new Headers(init.headers);
+  if (missingTables.has(table)) return json({ code: 'PGRST205', message: `Could not find the table public.${table}` }, 404);
+  const rows = db[table]!;
+  const known = columns[table]!;
+  const tests: Array<(row: Row) => boolean> = [];
+  const compare = (column: string, expression: string) => {
+    if (!known.has(column)) throw new Error(`Unknown column ${table}.${column}`);
+    const negate = expression.startsWith('not.');
+    const [, op, value] = expression.replace(/^not\./, '').match(/^(\w+)\.(.*)$/s)!;
+    const test = (row: Row) => {
+      const cell = row[column] ?? null;
+      if (op === 'is') return String(cell) === value;
+      if (op === 'ilike') return String(cell ?? '').toLowerCase().includes(value!.replace(/%/g, '').toLowerCase());
+      return String(cell) === value;
+    };
+    return (row: Row) => test(row) !== negate;
+  };
+  for (const [key, value] of url.searchParams) {
+    if (['select', 'order', 'limit', 'offset', 'on_conflict', 'columns'].includes(key)) continue;
+    if (key === 'or') {
+      const parts = value.slice(1, -1).split(',').map((p) => compare(p.slice(0, p.indexOf('.')), p.slice(p.indexOf('.') + 1)));
+      tests.push((row) => parts.some((t) => t(row)));
+    } else tests.push(compare(key, value));
+  }
+  const matching = rows.filter((row) => tests.every((t) => t(row)));
+
+  if (method === 'POST') {
+    for (const input of [JSON.parse(String(init.body))].flat()) {
+      const unknown = Object.keys(input).find((key) => !known.has(key));
+      if (unknown) return json({ code: 'PGRST204', message: `Could not find the '${unknown}' column of '${table}'` }, 400);
+      const conflict = url.searchParams.get('on_conflict');
+      const existing = conflict && rows.find((row) => row[conflict] === input[conflict]);
+      if (existing) Object.assign(existing, input);
+      else if (table === 'leads' && input.email && rows.some((r) => r.user_id === input.user_id && r.email === input.email)) {
+        return json({ code: '23505', message: 'duplicate key value' }, 409);
+      } else rows.push({ id: String(nextId++).padStart(6, '0'), is_duplicate: false, created_at: new Date().toISOString(), discovered_at: new Date().toISOString(), ...input });
+    }
+    return json(null, 201);
+  }
+  if (method === 'DELETE') {
+    db[table] = rows.filter((row) => !matching.includes(row));
+    return json(null, 204);
+  }
+  if (method === 'PATCH') {
+    matching.forEach((row) => Object.assign(row, JSON.parse(String(init.body))));
+    return json(null, 204);
+  }
+  const from = Number(url.searchParams.get('offset') || 0);
+  const page = matching.slice(from, from + Number(url.searchParams.get('limit') || 1000));
+  const range = { 'content-range': `${page.length ? `0-${page.length - 1}` : '*'}/${matching.length}` };
+  if (method === 'HEAD') return new Response(null, { status: 200, headers: range });
+  if (headers.get('accept')?.includes('pgrst.object')) {
+    return page.length === 1 ? json(page[0]) : json({ code: 'PGRST116', message: 'not one row', details: `The result contains ${page.length} rows` }, 406);
+  }
+  return json(page, 200, range);
+}
+
+// ---------- Websites ---------------------------------------------------------
+const filler = '<p>We have served our town for many years with care and good work.</p>'.repeat(8);
+const page = (body: string) => `<html><head><title>Site</title></head><body>${filler}<a href="/">Home</a><a href="/services">Services</a><a href="/contact">Contact</a>${body}</body></html>`;
+const sites: Record<string, Record<string, string>> = {
+  'bright-dental.example': { '/': page(''), '/contact': page('<p>Write to info&#64;bright-dental.example</p>') },
+  'city-plumb.example': { '/': page('<a href="mailto:office@city-plumb.example">Email</a>') },
+  'happy-smiles.example': { '/': page('<a href="mailto:hello@happy-smiles.example">Email</a>') },
+  'old-mail.example': { '/': page('<a href="mailto:info@old-mail.example">Email</a>') },
+  'web-found.example': { '/': page('<a href="mailto:team@web-found.example">Email</a>') },
+};
+const places = [
+  { title: 'Bright Dental', website: 'https://www.bright-dental.example/', phoneNumber: '+44 20 7946 0001', address: '1 High St, London' },
+  { title: 'City Plumbing', website: 'https://city-plumb.example/', phoneNumber: '020 7946 0002', address: '2 High St, London' },
+  { title: '=SUM(1,2) Smiles', website: 'https://happy-smiles.example/', phoneNumber: '', address: '3 High St, London' },
+  { title: 'No Website Dental', phoneNumber: '020 7946 0004', address: '4 High St, London' },
+  { title: 'Site Down Dental', website: 'https://down.example/', phoneNumber: '020 7946 0005' },
+  { title: 'Old Mail Dental', website: 'https://old-mail.example/', phoneNumber: '020 7946 0006' },
+];
+let slowSites = 0;
+const internalSite = 'http://internal.example/';
+let requested: string[] = [];
+
+(dns as any).lookup = async (host: string) => {
+  if (!host.endsWith('.example')) throw Object.assign(new Error('not found'), { code: 'ENOTFOUND' });
+  return [{ address: host === 'internal.example' ? '10.0.0.5' : '93.184.216.34', family: 4 }];
+};
+(dns as any).resolveMx = async (host: string) => {
+  if (host === 'old-mail.example') throw Object.assign(new Error('no mail'), { code: 'ENODATA' });
+  return [{ exchange: `mx.${host}`, priority: 1 }];
+};
+
+// ---------- Google -----------------------------------------------------------
+const sheets: Record<string, { name: string; rows: any[][] }> = {};
+let sheetErrors = 0;
+const inbox: Row[] = [];
+const sentMail: Array<{ to: string; subject: string; html: string; threadId?: string; raw: string }> = [];
+const markedRead: string[] = [];
+const columnIndex = (letters: string) => [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
+
+function writeRange(id: string, range: string, values: any[][]) {
+  const [, column, row] = range.match(/Sheet1!([A-Z]+)(\d+)/)!;
+  values.forEach((cells, r) => {
+    const target = (sheets[id]!.rows[Number(row) - 1 + r] ??= []);
+    cells.forEach((cell, c) => { target[columnIndex(column!) + c] = cell; });
+  });
+}
+
+function googleApi(url: URL, init: RequestInit): Response {
+  const method = (init.method || 'GET').toUpperCase();
+  const body = init.body ? JSON.parse(String(init.body)) : {};
+  const p = decodeURIComponent(url.pathname);
+  if (p === '/v4/spreadsheets') {
+    const id = `sheet-${Object.keys(sheets).length + 1}`;
+    sheets[id] = { name: body.properties.title, rows: [] };
+    return json({ spreadsheetId: id, spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${id}` });
+  }
+  const sheet = p.match(/^\/v4\/spreadsheets\/([^/]+)\/values(?::batchUpdate|\/(.+))$/);
+  if (sheet) {
+    if (sheetErrors > 0 && method !== 'GET') {
+      sheetErrors--;
+      return json({ error: { code: 429, message: 'Quota exceeded' } }, 429);
+    }
+    const [, id, range] = sheet;
+    if (method === 'GET') return json({ values: sheets[id!]!.rows.slice(1).map((r) => Array.from(r, (c) => String(c ?? ''))) });
+    if (url.searchParams.get('valueInputOption')) assert.equal(url.searchParams.get('valueInputOption'), 'RAW');
+    if (body.data) body.data.forEach((d: any) => writeRange(id!, d.range, d.values));
+    else writeRange(id!, range!.replace(':append', ''), body.values);
+    return json({});
+  }
+  if (p === '/drive/v3/files') return json({ files: Object.entries(sheets).map(([id, s]) => ({ id, name: s.name, createdTime: new Date().toISOString() })).reverse() });
+  if (p === '/gmail/v1/users/me/messages/send') {
+    const raw = Buffer.from(body.raw, 'base64url').toString();
+    const [head, content] = raw.split('\r\n\r\n');
+    sentMail.push({
+      to: head!.match(/^To: (.+)$/m)![1]!.trim(),
+      subject: Buffer.from(head!.match(/=\?utf-8\?B\?(.+)\?=/)![1]!, 'base64').toString(),
+      html: Buffer.from(content!.replace(/\r\n/g, ''), 'base64').toString(),
+      threadId: body.threadId,
+      raw,
+    });
+    return json({ id: `sent-${sentMail.length}` });
+  }
+  if (p === '/gmail/v1/users/me/messages') return json({ messages: inbox.filter((m) => !markedRead.includes(m.id)).map((m) => ({ id: m.id })) });
+  const message = p.match(/^\/gmail\/v1\/users\/me\/messages\/([^/]+)(\/modify)?$/);
+  if (message?.[2]) {
+    markedRead.push(message[1]!);
+    return json({});
+  }
+  if (message) return json(inbox.find((m) => m.id === message[1]));
+  throw new Error(`Unexpected Google call: ${method} ${p}`);
+}
+
+const mail = (id: string, from: string, subject: string, text: string) => ({
+  id, threadId: `thread-${id}`, snippet: text.slice(0, 100),
+  payload: {
+    headers: [{ name: 'From', value: from }, { name: 'Subject', value: subject }, { name: 'Message-ID', value: `<${id}@mail>` }],
+    mimeType: 'multipart/alternative',
+    parts: [{ mimeType: 'text/plain', body: { data: Buffer.from(text).toString('base64url') } }],
+  },
+});
+
+// ---------- AI ---------------------------------------------------------------
+let groqDown = false;
+function groqApi(init: RequestInit): Response {
+  if (groqDown) return json({ error: { message: 'Service unavailable' } }, 400);
+  const prompt: string = JSON.parse(String(init.body)).messages[0].content;
+  let answer: string;
+  if (prompt.includes('B2B sales researcher')) {
+    answer = JSON.stringify({ recommendedService: 'seo', serviceReason: 'limited search presence', noStrongOpportunity: false, opportunity: 'limited search presence', personalizationFacts: ['Serves London'], confidence: 'high' });
+  } else if (prompt.includes('strict QA reviewer')) {
+    const status = prompt.includes('City Plumbing') ? 'MANUAL_REVIEW' : 'PASS';
+    answer = JSON.stringify({ status, reason: 'thin facts, limit of evidence' });
+  } else if (prompt.includes('You handle replies')) {
+    answer = /call/.test(prompt.split('<prospect_reply>')[1]!.split('</prospect_reply>')[0]!) ? 'INTENT: MEETING' : 'INTENT: QUESTION\nGood question, I will confirm that.';
+  } else if (prompt.includes('follow-up number')) answer = 'Just checking whether you saw my note.';
+  else answer = JSON.stringify({ subject: 'An idea for your site', body: '<div><p>Hello from the test. <a href="https://me.example">Site</a></p></div>' });
+  return json({ id: '1', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: answer }, finish_reason: 'stop' }] });
+}
+
+const fakeFetch: typeof fetch = async (input, init = {}) => {
+  const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+  if (url.hostname === '127.0.0.1') return realFetch(input, init);
+  requested.push(url.toString());
+  if (url.hostname === 'supabase.test') {
+    if (url.pathname === '/auth/v1/user') {
+      const token = new Headers(init.headers).get('authorization')?.replace('Bearer ', '') || '';
+      return token.startsWith('token-') ? json({ id: token.slice(6), email: 'owner@me.example' }) : json({ message: 'invalid' }, 401);
+    }
+    return database(url, init);
+  }
+  if (url.hostname === 'google.serper.dev') {
+    await new Promise((r) => setTimeout(r, slowSites));
+    const { q } = JSON.parse(String(init.body));
+    if (url.pathname === '/places') return json({ places: /London/.test(q) ? places : [] });
+    return json({ organic: [{ link: 'https://www.yelp.com/x', title: 'Yelp' }, { link: internalSite }, { link: 'https://web-found.example/blog', title: 'Found', snippet: 'A shop' }] });
+  }
+  if (url.hostname.endsWith('googleapis.com')) return googleApi(url, init);
+  if (url.hostname === 'api.groq.com') return groqApi(init);
+  if (url.hostname === 'api.calendly.com') {
+    if (url.pathname === '/users/me') return json({ resource: { uri: 'https://api.calendly.com/users/1' } });
+    if (url.pathname === '/event_types') return json({ collection: [{ uri: 'event-1', active: true }] });
+    if (url.pathname === '/scheduling_links') return json({ resource: { booking_url: 'https://calendly.com/d/once' } });
+  }
+  const site = sites[url.hostname.replace(/^www\./, '')];
+  if (!site) throw new TypeError('fetch failed');
+  const html = site[url.pathname];
+  await new Promise((r) => setTimeout(r, slowSites));
+  return html ? new Response(html, { headers: { 'content-type': 'text/html' } }) : new Response('', { status: 404 });
+};
+globalThis.fetch = fakeFetch;
+
+// ---------- The test ---------------------------------------------------------
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(what: string, test: () => unknown, seconds = 40) {
+  for (let i = 0; i < seconds * 10; i++) {
+    if (await test()) return;
+    await wait(100);
+  }
+  throw new Error(`Timed out waiting for: ${what}`);
+}
+
+async function main() {
+  const { google } = require('googleapis') as typeof import('googleapis');
+  google.options({ fetchImplementation: fakeFetch } as any);
+  const { io } = require('../index') as typeof import('../index');
+  const { runAdvancedScraper, activeRuns, lastRuns } = require('../services/scraperService') as typeof import('../services/scraperService');
+  const { runAIAnalysisForCampaign, runEmailGenerationForCampaign } = require('../workers/aiWorker') as typeof import('../workers/aiWorker');
+  const { deliveryQueue } = require('../services/deliveryQueue') as typeof import('../services/deliveryQueue');
+  const { getSheetLeads, getCampaignSheets, invalidateSheetCache, updateSheetRowColumns } = require('../services/googleSheetsService') as typeof import('../services/googleSheetsService');
+  const { GmailMonitor } = require('../workers/gmailMonitor') as typeof import('../workers/gmailMonitor');
+
+  let passed = 0;
+  const step = async (name: string, work: () => unknown) => {
+    try {
+      await work();
+    } catch (error) {
+      console.error(`[FAIL] ${name}`);
+      throw error;
+    }
+    passed++;
+    console.log(`[PASS] ${name}`);
+  };
+  const connect = (user: string) =>
+    db.user_tokens!.push({ user_id: user, google_access_token: 'a', google_refresh_token: 'r', google_token_expiry: new Date(Date.now() + 3600000).toISOString() });
+  const leadsOf = (user: string) => db.leads!.filter((l) => l.user_id === user);
+  const UK = ['United Kingdom'];
+
+  connect('u1');
+  sheetErrors = 1;
+  await runAdvancedScraper('u1', ['Dentist'], UK, 1, 1, { maxLeads: 6, automationMode: 'manual' });
+
+  await step('every kind of business becomes a lead in the database', () => {
+    const by = (name: string) => leadsOf('u1').find((l) => l.business_name === name);
+    assert.equal(leadsOf('u1').length, 6);
+    assert.equal(by('Bright Dental')!.email, 'info@bright-dental.example'); // hidden on the contact page
+    assert.equal(by('Bright Dental')!.contact_phone, '+442079460001');
+    assert.equal(by('No Website Dental')!.website, null);
+    assert.equal(by('Site Down Dental')!.contact_phone, '02079460005');
+    assert.equal(by('Old Mail Dental')!.email, null); // its domain cannot receive email
+  });
+  await step('the run stops at the requested number, using few searches', () => {
+    assert.equal(lastRuns.get('u1')!.status, 'completed');
+    assert.ok(requested.filter((u) => u.includes('serper')).length <= 4);
+  });
+  await step('all leads reach the Google Sheet, even after a quota error', () => {
+    const rows = sheets['sheet-1']!.rows;
+    assert.equal(rows.length, 7);
+    assert.ok(rows.slice(1).every((r) => r && r.length === 38));
+  });
+  await step('"only save the leads" sends nothing to the AI or Gmail', async () => {
+    await wait(1500);
+    assert.ok(!requested.some((u) => u.includes('groq')));
+    assert.equal(sentMail.length, 0);
+  });
+
+  await step('a second run adds only new businesses', async () => {
+    await runAdvancedScraper('u1', ['Dentist'], UK, 1, 2, { maxLeads: 5, automationMode: 'manual' });
+    assert.equal(leadsOf('u1').length, 7);
+    assert.ok(leadsOf('u1').some((l) => l.email === 'team@web-found.example'));
+    assert.ok(lastRuns.get('u1')!.alreadyKnownLeads >= 6);
+    assert.ok(!requested.includes(internalSite), 'private network addresses must not be requested');
+  });
+
+  await step('leads are still saved when Google is not connected', async () => {
+    await runAdvancedScraper('u2', ['Dentist'], UK, 1, 2, { maxLeads: 5 });
+    assert.ok(leadsOf('u2').length >= 5);
+  });
+
+  await step('a missing database gives a clear message', async () => {
+    missingTables.add('leads');
+    await runAdvancedScraper('u3', ['Dentist'], UK, 1, 1, { maxLeads: 5 });
+    missingTables.delete('leads');
+    assert.equal(lastRuns.get('u3')!.status, 'failed');
+    assert.match(lastRuns.get('u3')!.message!, /setup\.sql/);
+  });
+
+  await step('stopping a run never starts the AI or email steps', async () => {
+    connect('u4');
+    requested = [];
+    slowSites = 400;
+    const run = runAdvancedScraper('u4', ['Dentist'], UK, 1, 1, { maxLeads: 100, automationMode: 'automatic' });
+    await until('leads', () => leadsOf('u4').length > 0);
+    activeRuns.get('u4')!.isCancelled = true;
+    await run;
+    slowSites = 0;
+    await wait(1500);
+    assert.equal(lastRuns.get('u4')!.status, 'idle');
+    assert.ok(!requested.some((u) => u.includes('groq')));
+  });
+
+  const campaign = 'sheet-1';
+  const rowOf = async (email: string) => {
+    invalidateSheetCache();
+    return (await getSheetLeads('u1', campaign)).find((l) => l.email === email)!;
+  };
+
+  await step('an AI outage marks leads as failed, so they can be retried', async () => {
+    groqDown = true;
+    await runAIAnalysisForCampaign(campaign, 'u1');
+    groqDown = false;
+    assert.equal((await rowOf('info@bright-dental.example')).ai_analysis_status, 'Failed');
+  });
+  await step('analysis and writing work on retry', async () => {
+    await runAIAnalysisForCampaign(campaign, 'u1');
+    await runEmailGenerationForCampaign(campaign, 'u1');
+    assert.equal((await rowOf('info@bright-dental.example')).email_generation_status, 'Ready');
+    assert.equal((await rowOf('office@city-plumb.example')).email_generation_status, 'Manual Review');
+  });
+  await step('a note containing the word "limit" does not block the campaign', async () => {
+    const info = (await getCampaignSheets('u1')).find((c) => c.id === campaign);
+    assert.equal(info.send_limit_reached, false);
+    assert.equal(info.next_stage, 'Email Campaign');
+    assert.equal(info.needs_review, 1);
+  });
+
+  await step('only approved emails are sent, once each', async () => {
+    await Promise.all([deliveryQueue.startCampaignDelivery(campaign, 'u1'), deliveryQueue.startCampaignDelivery(campaign, 'u1')]);
+    await until('sending', () => sentMail.length >= 2);
+    await wait(2500);
+    assert.deepEqual(sentMail.map((m) => m.to).sort(), ['hello@happy-smiles.example', 'info@bright-dental.example']);
+    assert.ok(sentMail.every((m) => m.html.includes('reply "no"') && !m.html.includes('localhost')));
+    assert.ok(sentMail[0]!.raw.split('\r\n').every((line) => line.length < 1000));
+    assert.equal((await rowOf('info@bright-dental.example')).email_status, 'Sent');
+  });
+  await step('the sent counter is stored and survives a restart', async () => {
+    await until('settings', () => db.user_settings!.find((s) => s.user_id === 'u1')?.settings.sending?.emailsSentToday === 2);
+  });
+
+  await step('replies are answered, bounces recorded, personal mail untouched', async () => {
+    inbox.push(
+      mail('personal', 'Mum <mum@family.example>', 'Dinner', 'Are you coming on Sunday?'),
+      mail('reply', 'Bright <info@bright-dental.example>', 'Re: An idea', 'Yes, let us have a call.\n\nOn Mon, 1 Dec 2026 at 10:00, Me wrote:\n> Hello'),
+      mail('bounce', 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>', 'Delivery Status Notification (Failure)', 'Address not found: hello@happy-smiles.example'),
+    );
+    await GmailMonitor.checkRepliesForUser('u1');
+    assert.deepEqual([...markedRead].sort(), ['bounce', 'reply']);
+    const answered = await rowOf('info@bright-dental.example');
+    assert.equal(answered.meeting_status, 'Meeting Requested');
+    assert.equal(answered.conversation_status, 'Yes, let us have a call.');
+    assert.equal((await rowOf('hello@happy-smiles.example')).email_status, 'Bounced');
+    const answer = sentMail.at(-1)!;
+    assert.equal(answer.threadId, 'thread-reply');
+    assert.ok(answer.html.includes('https://calendly.com/d/once'));
+    await GmailMonitor.checkRepliesForUser('u1');
+    assert.equal(sentMail.length, 3, 'a reply must only be answered once');
+  });
+
+  // ---- over HTTP, as the dashboard uses it
+  const server = (io as any).httpServer;
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const api = (route: string, init: RequestInit = {}) =>
+    fetch(`${base}${route}`, { ...init, headers: { authorization: 'Bearer token-u1', 'content-type': 'application/json' } });
+
+  await step('a reviewed email can be approved, and is then sent', async () => {
+    const row = (await rowOf('office@city-plumb.example')).sheet_row_index;
+    const approved = await api(`/api/campaigns/${campaign}/leads/${row}/approve`, { method: 'POST', body: JSON.stringify({ subject: 'Edited', body: '<p>My text</p>' }) });
+    assert.equal(approved.status, 200);
+    await api(`/api/campaigns/${campaign}/run-campaign`, { method: 'POST' });
+    await until('approved email', () => sentMail.some((m) => m.to === 'office@city-plumb.example' && m.subject === 'Edited'));
+    await until('row update', async () => (await rowOf('office@city-plumb.example')).email_status === 'Sent');
+  });
+  await step('follow-ups are really sent after 3 days without a reply', async () => {
+    const row = (await rowOf('office@city-plumb.example')).sheet_row_index;
+    await updateSheetRowColumns('u1', campaign, row, [{ range: 'O', values: [[new Date(Date.now() - 4 * 86400000).toISOString()]] }]);
+    const before = sentMail.length;
+    const result: any = await (await api(`/api/campaigns/${campaign}/run-followups`, { method: 'POST' })).json();
+    assert.match(result.message, /Sending 1 follow-up/);
+    await until('follow-up', () => sentMail.length === before + 1);
+    assert.equal(sentMail.at(-1)!.subject, 'Re: Edited');
+    await until('count', async () => (await rowOf('office@city-plumb.example')).follow_up_count === 1);
+  });
+  await step('the leads API filters, counts and exports, for signed-in users only', async () => {
+    assert.equal((await fetch(`${base}/api/leads`)).status, 401);
+    const all: any = await (await api('/api/leads')).json();
+    assert.deepEqual(all.counts, { total: 7, email: 4, phone: 5, noWebsite: 1 });
+    const found: any = await (await api('/api/leads?type=email&search=bright')).json();
+    assert.equal(found.total, 1);
+    const csv = await (await api('/api/leads/export')).text();
+    assert.equal(csv.trim().split('\r\n').length, 8);
+    assert.ok(csv.includes(`'=SUM`));
+  });
+  await step('the setup check reports what is missing', async () => {
+    const { checks }: any = await (await api('/api/leads/setup')).json();
+    assert.deepEqual(checks.map((c: any) => c.ok), [true, true, true, true]);
+  });
+  await step('starting a run over HTTP works, and a second start is refused', async () => {
+    const start = () => api('/api/scraper/start', { method: 'POST', body: JSON.stringify({ keywords: ['Cafe', 5, ' '], countries: UK, maxLeads: 5 }) });
+    slowSites = 300;
+    const answers = await Promise.all([start(), start()]); // a double click
+    assert.deepEqual(answers.map((r) => r.status).sort(), [200, 400]);
+    await api('/api/scraper/cancel', { method: 'POST' });
+    await until('stop', () => !activeRuns.has('u1'));
+    slowSites = 0;
+  });
+  await step('live updates need a valid sign-in', async () => {
+    const handshake = await fetch(`${base}/socket.io/?EIO=4&transport=polling`);
+    const sid = JSON.parse((await handshake.text()).slice(1)).sid;
+    const session = `${base}/socket.io/?EIO=4&transport=polling&sid=${sid}`;
+    await fetch(session, { method: 'POST', body: '40{"token":"wrong"}' });
+    assert.match(await (await fetch(session)).text(), /unauthorized/);
+  });
+
+  console.log(`\n=== FULL RUN: ${passed} passed ===`);
+  process.exit(0);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

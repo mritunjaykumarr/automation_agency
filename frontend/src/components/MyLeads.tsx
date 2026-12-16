@@ -1,0 +1,234 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { ArrowUpRight, Download, Loader2, Mail, Phone, RefreshCw, Search, Users } from 'lucide-react';
+import { useAuthStore } from '../store/authStore';
+import { socket } from '../lib/socket';
+import { BACKEND_URL } from '../lib/api';
+
+interface Lead {
+  id: string;
+  business_name: string | null;
+  email: string | null;
+  contact_phone: string | null;
+  website: string | null;
+  address: string | null;
+  country: string | null;
+  search_keyword: string | null;
+  created_at: string;
+}
+
+type LeadType = 'all' | 'email' | 'phone' | 'no_website';
+
+const FILTERS: Array<{ key: LeadType; label: string; count: 'total' | 'email' | 'phone' | 'noWebsite' }> = [
+  { key: 'all', label: 'All leads', count: 'total' },
+  { key: 'email', label: 'With email', count: 'email' },
+  { key: 'phone', label: 'With phone', count: 'phone' },
+  { key: 'no_website', label: 'No website', count: 'noWebsite' },
+];
+
+export function MyLeads({ onStart }: { onStart: () => void }) {
+  const token = useAuthStore((state) => state.session?.access_token);
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [counts, setCounts] = useState({ total: 0, email: 0, phone: 0, noWebsite: 0 });
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [type, setType] = useState<LeadType>('all');
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!token) return;
+      try {
+        const params = new URLSearchParams({ page: String(page), type, search });
+        const res = await fetch(`${BACKEND_URL}/api/leads?${params}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not load your leads.');
+        setLeads(data.leads);
+        setCounts(data.counts);
+        setTotal(data.total);
+        setTotalPages(data.totalPages);
+        setError(null);
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        setError(err instanceof TypeError ? 'The server cannot be reached. Check that the backend is running.' : (err as Error).message);
+      }
+      setLoading(false);
+    },
+    [token, page, type, search],
+  );
+
+  // Short delay, so typing in the search box does not send a request per letter.
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => void load(controller.signal), 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [load]);
+
+  // Show new leads while a run is going, at most every 5 seconds.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refresh = () => {
+      timer ??= setTimeout(() => {
+        timer = null;
+        void load();
+      }, 5000);
+    };
+    socket.on('scraper:progress', refresh);
+    return () => {
+      socket.off('scraper:progress', refresh);
+      if (timer) clearTimeout(timer);
+    };
+  }, [load]);
+
+  const exportCsv = async () => {
+    setExporting(true);
+    try {
+      const params = new URLSearchParams({ type, search });
+      const res = await fetch(`${BACKEND_URL}/api/leads/export?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) throw new Error('The export failed. Please try again.');
+      const url = URL.createObjectURL(await res.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `leads-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setExporting(false);
+  };
+
+  const filtered = type !== 'all' || search !== '';
+
+  return (
+    <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/35 shadow-xl overflow-hidden">
+      <div className="p-5 sm:p-6 border-b border-zinc-800/70 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h2 className="flex items-center gap-2 text-lg font-bold text-white">
+              <Users className="h-5 w-5 text-emerald-300" /> My Leads
+            </h2>
+            <p className="mt-1 text-xs text-zinc-400">Every business found so far, from all runs.</p>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => void load()} aria-label="Refresh leads" className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2 text-zinc-300 hover:text-white hover:border-zinc-700 cursor-pointer">
+              <RefreshCw className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={exportCsv}
+              disabled={exporting || total === 0}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-40 cursor-pointer disabled:cursor-default"
+            >
+              {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+              Export {total} to CSV
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-col lg:flex-row gap-3 lg:items-center lg:justify-between">
+          <div className="flex flex-wrap gap-2">
+            {FILTERS.map((filter) => (
+              <button
+                key={filter.key}
+                type="button"
+                aria-pressed={type === filter.key}
+                onClick={() => { setType(filter.key); setPage(1); }}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                  type === filter.key
+                    ? 'border-violet-500/50 bg-violet-600/20 text-violet-100'
+                    : 'border-zinc-800 bg-zinc-950/50 text-zinc-400 hover:text-white'
+                }`}
+              >
+                {filter.label} <span className="ml-1 tabular-nums text-zinc-300">{counts[filter.count]}</span>
+              </button>
+            ))}
+          </div>
+          <div className="relative w-full lg:w-72">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
+            <input
+              value={search}
+              onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+              placeholder="Search name, email, phone or keyword"
+              aria-label="Search leads"
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950/70 py-2 pl-9 pr-3 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-violet-500/50"
+            />
+          </div>
+        </div>
+      </div>
+
+      {error && <p role="alert" className="border-b border-red-900/40 bg-red-950/40 px-6 py-3 text-xs text-red-300">{error}</p>}
+
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[860px] text-left text-xs">
+          <thead className="border-b border-zinc-800/70 bg-zinc-950/60 text-zinc-400">
+            <tr>
+              {['Business', 'Email', 'Phone', 'Website', 'Keyword', 'Found'].map((heading) => (
+                <th key={heading} className="px-5 py-3 font-semibold">{heading}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-zinc-800/50">
+            {loading ? (
+              <tr><td colSpan={6} className="py-14 text-center"><Loader2 className="mx-auto h-5 w-5 animate-spin text-violet-400" /></td></tr>
+            ) : leads.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-5 py-14 text-center text-zinc-400">
+                  {filtered ? 'No leads match this filter.' : (
+                    <>
+                      <p className="mb-4">No leads yet.</p>
+                      <button type="button" onClick={onStart} className="rounded-lg bg-violet-600 px-4 py-2 font-bold text-white hover:bg-violet-500 cursor-pointer">Find leads</button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ) : leads.map((lead) => (
+              <tr key={lead.id} className="align-top hover:bg-zinc-800/20">
+                <td className="max-w-[240px] px-5 py-3">
+                  <div className="font-semibold text-zinc-100">{lead.business_name || 'Unknown business'}</div>
+                  <div className="mt-0.5 text-[11px] text-zinc-500">{lead.address || lead.country}</div>
+                </td>
+                <td className="px-5 py-3">
+                  {lead.email
+                    ? <a href={`mailto:${lead.email}`} className="inline-flex items-center gap-1.5 text-emerald-300 hover:underline"><Mail className="h-3 w-3" />{lead.email}</a>
+                    : <span className="text-zinc-600">Not found</span>}
+                </td>
+                <td className="whitespace-nowrap px-5 py-3">
+                  {lead.contact_phone
+                    ? <a href={`tel:${lead.contact_phone}`} className="inline-flex items-center gap-1.5 text-sky-300 hover:underline"><Phone className="h-3 w-3" />{lead.contact_phone}</a>
+                    : <span className="text-zinc-600">Not found</span>}
+                </td>
+                <td className="max-w-[200px] px-5 py-3">
+                  {lead.website
+                    ? <a href={lead.website} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1 text-violet-300 hover:underline"><span className="truncate">{lead.website.replace(/^https?:\/\/(www\.)?|\/$/g, '')}</span><ArrowUpRight className="h-3 w-3 shrink-0" /></a>
+                    : <span className="rounded bg-amber-500/10 px-2 py-0.5 text-amber-300">No website</span>}
+                </td>
+                <td className="px-5 py-3 text-zinc-400">{lead.search_keyword}</td>
+                <td className="whitespace-nowrap px-5 py-3 text-zinc-500">{new Date(lead.created_at).toLocaleDateString()}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {totalPages > 1 && (
+        <div className="flex items-center justify-end gap-3 border-t border-zinc-800/70 px-5 py-3 text-xs text-zinc-400">
+          <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)} className="rounded border border-zinc-800 px-3 py-1 disabled:opacity-30 cursor-pointer">Previous</button>
+          <span>Page {page} of {totalPages}</span>
+          <button type="button" disabled={page >= totalPages} onClick={() => setPage(page + 1)} className="rounded border border-zinc-800 px-3 py-1 disabled:opacity-30 cursor-pointer">Next</button>
+        </div>
+      )}
+    </section>
+  );
+}

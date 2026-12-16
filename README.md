@@ -11,7 +11,7 @@ This platform acts as an autonomous sales agency. It integrates web scraping, ar
 - **Database**: Supabase
 - **Authentication**: Google OAuth
 - **AI Engine**: Groq API
-- **Automation Engine**: Local n8n
+- **Automation Engine**: Built in, n8n optional
 - **Scraping**: Playwright
 - **Realtime Updates**: Socket.IO
 - **External Integrations**: Gmail API, Google Sheets API, Calendly API
@@ -19,11 +19,10 @@ This platform acts as an autonomous sales agency. It integrates web scraping, ar
 ## Project Structure
 - `/frontend`: Next.js web application
 - `/backend`: Node.js Express server handling core logic and scraping
-- `/n8n`: Local n8n workflows and configurations
-- `/supabase`: Database schemas, edge functions, and local configurations
-- `/prompts`: AI system prompts and templates
+- `/supabase`: Database. `setup.sql` is the one file to run
 
 ## Features
+- My Leads: every business found, with filters, search and CSV export
 - Google OAuth Integration & Account Connections
 - Automated Google Search & Website Scraping
 - Lead Data Extraction & Google Sheets Synchronization

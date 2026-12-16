@@ -7,3 +7,6 @@ backend/combined.log
 backend/*.log
 backend/dist/
 n8n/data/
+
+*.log
+backend/*.png

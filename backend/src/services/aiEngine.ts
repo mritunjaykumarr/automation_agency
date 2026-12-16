@@ -1,12 +1,15 @@
 import { Groq } from 'groq-sdk';
 import dotenv from 'dotenv';
-import { generateTrackingId } from '../utils/trackingTokens';
 import { getTenantProfile, TenantProfile } from '../utils/tenantConfig';
 import { logger } from '../utils/logger';
 
 dotenv.config();
 
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+// The key may be missing on a new install. Leads must still work then, so the
+// server starts and only the AI calls fail, with a clear message from Groq.
+// maxRetries: the client waits as long as Groq asks when a rate limit is hit.
+export const groq = new Groq({ apiKey: process.env.GROQ_API_KEY || 'missing', maxRetries: 6 });
+export const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 
 /**
  * Sanitizes scraped text to prevent prompt injection.
@@ -72,7 +75,7 @@ Respond with a concise 2-3 sentence summary of the top 2 issues found, or state 
   try {
     const response = await groq.chat.completions.create({
       messages: [{ role: 'user', content: prompt }],
-      model: 'openai/gpt-oss-120b',
+      model: GROQ_MODEL,
       temperature: 0.5,
     });
 
@@ -87,22 +90,10 @@ export async function generateEmailFromAnalysis(
   businessName: string,
   url: string,
   analysis: string,
-  leadId?: string,
-  userId?: string,
-  campaignId?: string,
-  rowIndex?: number
+  _leadId?: string,
+  userId?: string
 ): Promise<{ subject: string; body: string }> {
   const tenant = await getTenantProfile(userId);
-
-  // Generate signed tracking ID if all identifiers are available
-  let trackingLeadId = leadId;
-  if (campaignId && userId && rowIndex !== undefined) {
-    try {
-      trackingLeadId = generateTrackingId(campaignId, userId, rowIndex);
-    } catch {
-      // Fall back to original leadId if tracking secret isn't configured
-    }
-  }
 
   const prompt = `
 You are an expert cold email copywriter for a premium Web Development & Digital Experience Agency led by Founder ${tenant.name} (Portfolio: ${tenant.portfolioUrl}).
@@ -145,7 +136,7 @@ Respond ONLY with a JSON object in this exact format:
   try {
     const response = await groq.chat.completions.create({
       messages: [{ role: 'user', content: prompt }],
-      model: 'openai/gpt-oss-120b',
+      model: GROQ_MODEL,
       temperature: 0.7,
       response_format: { type: 'json_object' },
     });
@@ -161,10 +152,7 @@ Respond ONLY with a JSON object in this exact format:
       .replace(/&quot;/g, '"')
       .replace(/<[^>]*>/g, '');
 
-    const backendUrl = process.env.BACKEND_URL || 'http://localhost:5000';
-    const pixel = trackingLeadId ? `<img src="${backendUrl}/api/track/open/${trackingLeadId}" width="1" height="1" style="display:none;" alt="" />` : '';
-    let htmlBody = result.body || '';
-    htmlBody += pixel;
+    const htmlBody = result.body || '';
 
     return {
       subject: cleanSubject,
@@ -172,8 +160,6 @@ Respond ONLY with a JSON object in this exact format:
     };
   } catch (err: any) {
     logger.error('Groq AI Email Generation failed:', err.message);
-    const backendUrl = process.env.BACKEND_URL || 'http://localhost:5000';
-    const pixel = trackingLeadId ? `<img src="${backendUrl}/api/track/open/${trackingLeadId}" width="1" height="1" style="display:none;" alt="" />` : '';
     return {
       subject: `Improving ${businessName}'s Website Experience`,
       body: `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; line-height: 1.6; font-size: 15px; max-width: 600px;">
@@ -189,7 +175,7 @@ Respond ONLY with a JSON object in this exact format:
     <span style="color: #6b7280; font-size: 13px;">${tenant.title}</span><br/>
     <a href="${tenant.portfolioUrl}" target="_blank" style="color: #4f46e5; text-decoration: none; font-size: 13px; font-weight: 600;">${tenant.portfolioUrl.replace(/^https?:\/\//, '')}</a>
   </div>
-</div>${pixel}`,
+</div>`,
     };
   }
 }
@@ -202,7 +188,7 @@ export async function generateAIResponse(prompt: string): Promise<string> {
   try {
     const response = await groq.chat.completions.create({
       messages: [{ role: 'user', content: prompt }],
-      model: 'openai/gpt-oss-120b',
+      model: GROQ_MODEL,
       temperature: 0.7,
     });
     return response.choices[0]?.message?.content || '';

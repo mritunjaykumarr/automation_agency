@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middleware/auth';
-import { runAdvancedScraper, activeRuns } from '../services/scraperService';
+import { runAdvancedScraper, activeRuns, lastRuns } from '../services/scraperService';
 import { COUNTRY_MAP } from '../services/dorkGenerator';
 import { pipelineOrchestrator } from '../services/pipelineOrchestrator';
 import { isServiceKey } from '../services/serviceKnowledge';
@@ -24,10 +24,13 @@ export async function triggerScraping(req: AuthenticatedRequest, res: Response) 
     return;
   }
 
-  const keywords =
-    Array.isArray(req.body.keywords) && req.body.keywords.length > 0
-      ? req.body.keywords
-      : DEFAULT_KEYWORDS;
+  const requestedKeywords: string[] = Array.isArray(req.body.keywords)
+    ? req.body.keywords
+        .filter((k: unknown): k is string => typeof k === 'string')
+        .map((k: string) => k.replace(/["\s]+/g, ' ').trim().slice(0, 80))
+        .filter(Boolean)
+    : [];
+  const keywords = requestedKeywords.length > 0 ? [...new Set(requestedKeywords)].slice(0, 200) : DEFAULT_KEYWORDS;
 
   const rawCountries =
     Array.isArray(req.body.countries) && req.body.countries.length > 0
@@ -41,7 +44,10 @@ export async function triggerScraping(req: AuthenticatedRequest, res: Response) 
     return;
   }
 
-  const maxPages = typeof req.body.maxPages === 'number' ? Math.min(10, Math.max(1, Math.floor(req.body.maxPages))) : 5;
+  const maxPages = typeof req.body.maxPages === 'number' ? Math.min(10, Math.max(1, Math.floor(req.body.maxPages))) : 2;
+  const maxLeads = Math.min(500, Math.max(5, Math.floor(Number(req.body.maxLeads)) || 50));
+  const automationMode =
+    req.body.automationMode === 'manual' || req.body.automationMode === 'automatic' ? req.body.automationMode : undefined;
   const concurrency = typeof req.body.concurrency === 'number' ? Math.min(5, Math.max(1, Math.floor(req.body.concurrency))) : 3;
 
   // Capture the outreach service directions chosen in the Start Workflow modal.
@@ -64,7 +70,7 @@ export async function triggerScraping(req: AuthenticatedRequest, res: Response) 
 
   try {
     // Start background scraper
-    runAdvancedScraper(userId, keywords, countries, maxPages, concurrency)
+    runAdvancedScraper(userId, keywords, countries, maxPages, concurrency, { maxLeads, automationMode })
       .then(() => {
         console.log(`Scraping complete for user ${userId}.`);
       })
@@ -92,6 +98,8 @@ export function getScraperStatus(req: AuthenticatedRequest, res: Response) {
   const activeRun = activeRuns.get(userId);
   if (activeRun) {
     res.json(activeRun.progress);
+  } else if (lastRuns.has(userId)) {
+    res.json(lastRuns.get(userId));
   } else {
     res.json({
       status: 'idle',
@@ -124,35 +132,30 @@ export async function getEmailResults(req: AuthenticatedRequest, res: Response) 
   if (!userId) return res.status(400).json({ error: 'User ID missing' });
   if (!campaignId) return res.json({ records: [], total: 0, page, limit, totalPages: 1 });
 
-  const { data: statRows, error: statsError } = await supabase
-    .from('raw_email_records')
-    .select('validation_status, is_duplicate')
-    .eq('user_id', userId)
-    .eq('campaign_id', campaignId);
-  if (statsError) return res.status(500).json({ error: statsError.message });
-  type EmailStatRow = { is_duplicate?: boolean | null; validation_status?: string | null };
-  const stats = ((statRows || []) as EmailStatRow[]).reduce(
-    (result: { raw: number; valid: number; invalid: number; duplicate: number; withoutEmail: number }, row: EmailStatRow) => {
-      const isDup = !!row.is_duplicate;
-      const rowStatus = row.validation_status;
-      if (rowStatus === 'without_email') {
-        result.withoutEmail++;
-      } else {
-        // Every email-bearing row counts toward raw (All Emails).
-        result.raw++;
-        if (isDup) {
-          result.duplicate++;
-        } else if (rowStatus === 'invalid') {
-          result.invalid++;
-        } else {
-          // 'valid' (or legacy rows without an explicit invalid flag)
-          result.valid++;
-        }
-      }
-      return result;
-    },
-    { raw: 0, valid: 0, invalid: 0, duplicate: 0, withoutEmail: 0 },
-  );
+  // Counted by the database: fetching the rows stopped at 1000 and gave wrong totals.
+  const countRows = async (apply: (q: any) => any) => {
+    const { count: n, error } = await apply(
+      supabase
+        .from('raw_email_records')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('campaign_id', campaignId),
+    );
+    if (error) throw new Error(error.message || 'Could not count email records');
+    return n || 0;
+  };
+  let stats;
+  try {
+    const [valid, invalid, duplicate, withoutEmail] = await Promise.all([
+      countRows((q) => q.eq('validation_status', 'valid').eq('is_duplicate', false)),
+      countRows((q) => q.eq('validation_status', 'invalid').eq('is_duplicate', false)),
+      countRows((q) => q.eq('is_duplicate', true)),
+      countRows((q) => q.eq('validation_status', 'without_email')),
+    ]);
+    stats = { raw: valid + invalid + duplicate, valid, invalid, duplicate, withoutEmail };
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
   let query = supabase
     .from('raw_email_records')
     .select('*', { count: 'exact' })
@@ -173,7 +176,7 @@ export async function getEmailResults(req: AuthenticatedRequest, res: Response) 
   else if (status === 'duplicate') query = query.eq('is_duplicate', true);
   else query = query.eq('validation_status', status);
   if (search) {
-    const safeSearch = search.replace(/[(),]/g, ' ');
+    const safeSearch = search.replace(/[(),"\\%*:]/g, ' ').trim();
     query = query.or(`email.ilike.%${safeSearch}%,source_website.ilike.%${safeSearch}%,business_name.ilike.%${safeSearch}%`);
   }
 
@@ -263,10 +266,16 @@ export async function restartScraping(req: AuthenticatedRequest, res: Response) 
   const activeRun = activeRuns.get(userId);
   if (activeRun) {
     activeRun.isCancelled = true;
-    // Wait briefly for the previous loop to exit
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    // Pages being loaded have to finish first, which can take a while.
+    for (let waited = 0; activeRuns.has(userId) && waited < 45; waited++) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    if (activeRuns.has(userId)) {
+      res.status(409).json({ error: 'The previous run is still stopping. Please try again in a moment.' });
+      return;
+    }
   }
 
   // Trigger new scraping run
-  triggerScraping(req, res);
+  await triggerScraping(req, res);
 }

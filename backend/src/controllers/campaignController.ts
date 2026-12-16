@@ -1,9 +1,10 @@
 import { Request, Response } from 'express';
 import { runAIAnalysisForCampaign, runEmailGenerationForCampaign } from '../workers/aiWorker';
-import { getCampaignSheets, getSheetLeads, invalidateSheetCache } from '../services/googleSheetsService';
+import { getCampaignSheets, getSheetLeads, invalidateSheetCache, updateSheetRowColumns } from '../services/googleSheetsService';
 import { deliveryQueue } from '../services/deliveryQueue';
 import { pipelineOrchestrator, AutomationMode } from '../services/pipelineOrchestrator';
 import { GmailMonitor } from '../workers/gmailMonitor';
+import { accountSendingTracker } from '../services/accountSendingTracker';
 import { isServiceKey } from '../services/serviceKnowledge';
 import { logger } from '../utils/logger';
 
@@ -12,6 +13,7 @@ export const getCampaigns = async (req: Request, res: Response) => {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
+    await pipelineOrchestrator.ensureLoaded(userId);
     const campaigns = await getCampaignSheets(userId);
     // Attach automation mode and active stage state
     const enriched = campaigns.map((c) => ({
@@ -57,20 +59,8 @@ export const getCampaignLeads = async (req: Request, res: Response) => {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    let leads: any[] = [];
-    try {
-      leads = await getSheetLeads(userId, id);
-    } catch (sheetErr: any) {
-      logger.warn(`Transient error reading leads for sheet ${id}: ${sheetErr.message}`);
-      return res.json({
-        leads: [],
-        total: 0,
-        page,
-        limit,
-        totalPages: 1,
-        stats: { total: 0, replies: 0, sent: 0, blocked: 0 },
-      });
-    }
+    // An error is returned as an error. It used to look like an empty campaign.
+    let leads: any[] = await getSheetLeads(userId, id);
 
     const allLeads = [...leads];
     const stats = {
@@ -85,6 +75,7 @@ export const getCampaignLeads = async (req: Request, res: Response) => {
       ).length,
       sent: allLeads.filter((l) => l.email_status === 'Sent').length,
       blocked: allLeads.filter((l) => l.email_status !== 'Sent').length,
+      review: allLeads.filter((l) => l.email_generation_status === 'Manual Review').length,
     };
 
     if (search) {
@@ -112,6 +103,8 @@ export const getCampaignLeads = async (req: Request, res: Response) => {
       leads = leads.filter((l) => l.email_status === 'Sent');
     } else if (status === 'blocked') {
       leads = leads.filter((l) => l.email_status !== 'Sent');
+    } else if (status === 'review') {
+      leads = leads.filter((l) => l.email_generation_status === 'Manual Review');
     }
 
     const count = leads.length;
@@ -132,12 +125,46 @@ export const getCampaignLeads = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * Saves the user's edit of a generated email and approves it for sending.
+ * This is the way forward for leads the quality check held for review.
+ */
+export const approveEmail = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  const rowIndex = parseInt(String(req.params.row), 10);
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+  try {
+    const lead = (await getSheetLeads(userId, id)).find((l) => l.sheet_row_index === rowIndex);
+    if (!lead) return res.status(404).json({ error: 'Lead not found in this campaign' });
+    if (['Sent', 'Sending'].includes(lead.email_status)) return res.status(409).json({ error: 'This email was already sent' });
+    const subject = String(req.body?.subject ?? lead.generated_email_subject ?? '').trim();
+    const body = String(req.body?.body ?? lead.generated_email_body ?? '').trim();
+    if (!lead.email || lead.email === 'N/A') return res.status(400).json({ error: 'This lead has no email address' });
+    if (!subject || !body) return res.status(400).json({ error: 'Write a subject and a message first' });
+
+    await updateSheetRowColumns(userId, id, rowIndex, [
+      { range: 'L', values: [['Ready']] },
+      { range: 'M', values: [['Pending']] },
+      { range: 'AJ', values: [[subject.slice(0, 300)]] },
+      { range: 'AK', values: [[body.slice(0, 45000)]] },
+      { range: 'AH', values: [['Approved by you']] },
+      { range: 'AI', values: [[new Date().toISOString()]] },
+    ]);
+    return res.json({ message: 'Approved. It will be sent with the next email campaign run.' });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+};
+
 export const updateCampaignMode = async (req: Request, res: Response) => {
   const userId = (req as any).user?.id as string;
   const id = (req.params.id || '') as string;
   const { automation_mode, is_global } = req.body;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
+  await pipelineOrchestrator.ensureLoaded(userId);
   const mode: AutomationMode = automation_mode === 'manual' ? 'manual' : 'automatic';
 
   if (is_global) {
@@ -281,7 +308,7 @@ export const runFollowups = async (req: Request, res: Response) => {
 
   try {
     const result = await GmailMonitor.processFollowupsForCampaign(id, userId);
-    res.json({ message: `Scheduled follow-ups for ${result.count} leads` });
+    res.json({ message: result.message });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
@@ -334,7 +361,7 @@ export const resetCooldown = async (req: Request, res: Response) => {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    const { accountSendingTracker } = await import('../services/accountSendingTracker.js');
+    await accountSendingTracker.getAccountConfig(userId);
     const updated = accountSendingTracker.resetCooldown(userId);
     res.json({
       success: true,
@@ -355,7 +382,6 @@ export const getSendingSettings = async (req: Request, res: Response) => {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    const { accountSendingTracker } = await import('../services/accountSendingTracker.js');
     const config = await accountSendingTracker.getAccountConfig(userId);
     res.json({
       gmailAccount: config.gmailEmail || 'Authenticated Gmail Account',
@@ -380,7 +406,7 @@ export const updateSendingSettings = async (req: Request, res: Response) => {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    const { accountSendingTracker } = await import('../services/accountSendingTracker.js');
+    await accountSendingTracker.getAccountConfig(userId); // load saved values first
     const updated = accountSendingTracker.updateSettings(userId, {
       dailyLimit: typeof dailyLimit === 'number' ? dailyLimit : undefined,
       sendDelaySeconds: typeof sendDelaySeconds === 'number' ? sendDelaySeconds : undefined,

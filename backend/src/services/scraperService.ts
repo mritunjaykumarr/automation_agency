@@ -1,15 +1,18 @@
 import { chromium, Browser, BrowserContext, Page } from 'playwright';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { randomUUID } from 'node:crypto';
 import { supabase } from './supabase';
 import { io } from '../index';
-import { generateRotatedQueries, QueryItem, COUNTRY_MAP } from './dorkGenerator';
+import { generateLeadQueries, QueryItem, COUNTRY_MAP } from './dorkGenerator';
 import { EnvironmentProxyProvider } from './proxyProvider';
-import { createLiveCRMSheet, syncLeadToSheet } from './googleSheetsService';
-import { pipelineOrchestrator } from './pipelineOrchestrator';
-import { searchSerperAPI, QuotaExceededError } from './googleSearchClient';
+import { createLiveCRMSheet, SheetLeadWriter } from './googleSheetsService';
+import { loadKnownLeads, saveLead } from './leadStore';
+import { pipelineOrchestrator, type AutomationMode } from './pipelineOrchestrator';
+import { searchSerperAPI, searchSerperPlaces, QuotaExceededError, type PlaceResult } from './googleSearchClient';
 import {
-  chooseBusinessEmail,
+  rankBusinessEmails,
+  normalisePhone,
   chooseBusinessPhone,
   chooseCompanyName,
   companyNameFromJsonLd,
@@ -96,6 +99,10 @@ export interface ScraperProgress {
   finalBusinessLeads: number; // total leads persisted (email or not)
   contactableLeads: number; // leads with at least an email or a phone
   failedWebsites: number; // sites that errored / were unreachable
+  alreadyKnownLeads: number; // businesses skipped because the user already has them
+  leadSaveErrors: number; // leads that could not be written to the database
+  maxLeads: number; // how many contactable leads this run was asked for
+  message?: string; // plain-language outcome, shown on the dashboard
   campaignId?: string;
   spreadsheetId?: string;
 }
@@ -111,6 +118,7 @@ export interface LeadData {
   email_source_url: string | null;
   lead_status: 'EMAIL_FOUND' | 'NO_EMAIL_FOUND';
   contact_phone: string | null;
+  address?: string | null;
   contact_page: string | null;
   company_name: string | null;
   search_keyword: string;
@@ -146,25 +154,26 @@ export interface LeadData {
   error_message?: string;
 }
 
+export interface ScraperRun {
+  isCancelled: boolean;
+  isPaused: boolean;
+  userId: string;
+  keywordsList: string[];
+  countriesList: string[];
+  campaignId: string;
+  spreadsheetId: string | null;
+  spreadsheetUrl: string | null;
+  sheetWriter: SheetLeadWriter | null;
+  seenDomains: Set<string>;
+  seenEmails: Set<string>;
+  seenPhones: Set<string>;
+  knownDomains: Set<string>; // already in the user's leads before this run
+  knownEmails: Set<string>;
+  progress: ScraperProgress;
+}
+
 // Map user ID to active runs state
-export const activeRuns = new Map<
-  string,
-  {
-    isCancelled: boolean;
-    isPaused: boolean;
-    progress: ScraperProgress;
-    keywordsList: string[];
-    countriesList: string[];
-    currentKeywordIndex: number;
-    currentCountryIndex: number;
-    campaignId: string;
-    spreadsheetId: string | null;
-    spreadsheetUrl: string | null;
-    nextRowIndex: number;
-    seenDomains: Set<string>;
-    seenEmails: Set<string>;
-  }
->();
+export const activeRuns = new Map<string, ScraperRun>();
 
 // Regex rules
 // Valid top-level domains for email validation — reject junk TLDs like .payment, .if, .wasm
@@ -265,18 +274,6 @@ function validateEmail(email: string): {
 }
 
 /**
- * Extracts domain name from a URL
- */
-function extractDomain(url: string): string {
-  try {
-    const parsed = new URL(url);
-    return parsed.hostname.replace('www.', '');
-  } catch {
-    return url;
-  }
-}
-
-/**
  * Helper to pause execution if paused control flag is set
  */
 async function checkPauseState(runState: { isPaused: boolean; isCancelled: boolean }) {
@@ -284,89 +281,6 @@ async function checkPauseState(runState: { isPaused: boolean; isCancelled: boole
     if (runState.isCancelled) break;
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-}
-
-/**
- * Parse structured JSON-LD or meta tags to resolve the official company/business name
- */
-async function extractCompanyName(page: Page): Promise<string | null> {
-  try {
-    const title = await page.title();
-
-    const jsonLdName = await page.evaluate(() => {
-      const scripts = Array.from(document.querySelectorAll('script[type="application/ld+json"]'));
-      for (const script of scripts) {
-        try {
-          const data = JSON.parse(script.innerHTML);
-          if (data && (data.name || (data['@type'] === 'Organization' && data.name))) {
-            return data.name;
-          }
-        } catch {
-          // ignore
-        }
-      }
-      return null;
-    });
-
-    if (jsonLdName) return jsonLdName.trim();
-
-    const metaName = await page.evaluate(() => {
-      const ogName = document.querySelector('meta[property="og:site_name"]');
-      if (ogName) return ogName.getAttribute('content');
-
-      const schemaName = document.querySelector('meta[itemprop="name"]');
-      if (schemaName) return schemaName.getAttribute('content');
-
-      return null;
-    });
-
-    if (metaName) return metaName.trim();
-
-    return title ? title.split(/[|•-]/)[0]?.trim() || title.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Strips <script> and <style> tags from HTML to avoid extracting junk emails from JS/CSS.
- */
-function stripScriptAndStyleTags(html: string): string {
-  return html
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<noscript[^>]*>[\s\S]*?<\/noscript>/gi, '');
-}
-
-/**
- * Extends email regex to scan blocks of text and parses common obfuscated formats.
- * For HTML input, strips script/style tags first to avoid junk extraction.
- */
-function legacyExtractEmailsFromText(text: string, isHtml: boolean = false): string[] {
-  const cleanText = isHtml ? stripScriptAndStyleTags(text) : text;
-  const found: string[] = [];
-
-  // 1. Standard email regex
-  const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-  const matches = cleanText.match(EMAIL_REGEX);
-  if (matches) {
-    found.push(...matches);
-  }
-
-  // 2. Obfuscated email matching: e.g. "info [at] domain [dot] com"
-  const OBFUSCATED_REGEX =
-    /([a-zA-Z0-9._%+-]+)\s*(?:\[at\]|\(at\)|\s+at\s+|@|_at_)\s*([a-zA-Z0-9.-]+)\s*(?:\[dot\]|\(dot\)|\s+dot\s+|\.|_dot_)\s*([a-zA-Z]{2,})/gi;
-  let obsMatch;
-  while ((obsMatch = OBFUSCATED_REGEX.exec(cleanText)) !== null) {
-    const local = obsMatch[1];
-    const domain = obsMatch[2];
-    const tld = obsMatch[3];
-    if (local && domain && tld) {
-      found.push(`${local}@${domain}.${tld}`);
-    }
-  }
-
-  return found;
 }
 
 // Superset of HtmlSignals: the rendered path adds nothing structurally, so both
@@ -420,40 +334,64 @@ const COMMON_CONTACT_PATHS = [
   '/store-locator',
 ];
 
+type HttpFetchResult = { signals: PageSignals; finalUrl: string } | 'missing' | null;
+
 /**
  * Fetch a URL over plain HTTP (no browser) and parse contact signals.
- * Returns null when the request fails or is unsafe. Much faster than Playwright,
- * so it runs first; JS-rendered shells fall back to the browser.
+ * Returns 'missing' when the page does not exist (so no browser is wasted on
+ * it) and null when the request failed or was unsafe. Every redirect target is
+ * checked before it is requested.
  */
-async function httpFetchSignals(
-  url: string,
-  timeoutMs = 12000,
-): Promise<{ signals: PageSignals; finalUrl: string } | null> {
-  if (!(await isSafeRemoteUrl(url))) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+async function httpFetchSignals(startUrl: string, timeoutMs = 12000): Promise<HttpFetchResult> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  let url = startUrl;
   try {
-    const response = await fetch(url, {
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      },
-    });
-    if (!response.ok) return null;
-    const contentType = response.headers.get('content-type') || '';
-    if (!/text\/html|application\/xhtml/i.test(contentType)) return null;
-    const finalUrl = response.url || url;
-    if (!(await isSafeRemoteUrl(finalUrl))) return null;
-    const html = await response.text();
-    return { signals: parseHtmlSignals(html, finalUrl), finalUrl };
+    for (let redirects = 0; redirects <= 5; redirects++) {
+      if (!(await isSafeRemoteUrl(url))) return null;
+      const response = await fetch(url, {
+        redirect: 'manual',
+        signal,
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      const location = response.headers.get('location');
+      if (response.status >= 300 && response.status < 400 && location) {
+        await response.body?.cancel().catch(() => undefined);
+        url = new URL(location, url).toString();
+        continue;
+      }
+      if (response.status === 404 || response.status === 410) return 'missing';
+      if (!response.ok) return null;
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType && !/text\/html|application\/xhtml/i.test(contentType)) return 'missing';
+      const html = (await response.text()).slice(0, 3_000_000);
+      return { signals: parseHtmlSignals(html, url), finalUrl: url };
+    }
+    return null;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
+}
+
+const USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
+
+/** Can this domain receive email at all? Unknown (DNS trouble) counts as yes. */
+const mailDomainCache = new Map<string, Promise<boolean>>();
+function canReceiveMail(domain: string): Promise<boolean> {
+  let check = mailDomainCache.get(domain);
+  if (!check) {
+    check = dns.resolveMx(domain).then(
+      (records) => records.some((record) => record.exchange && record.exchange !== '.'),
+      (error: NodeJS.ErrnoException) => !['ENOTFOUND', 'ENODATA'].includes(error.code || ''),
+    );
+    mailDomainCache.set(domain, check);
+    if (mailDomainCache.size > 5000) mailDomainCache.delete(mailDomainCache.keys().next().value as string);
+  }
+  return check;
 }
 
 function isChallengePage(signals: PageSignals): boolean {
@@ -525,17 +463,20 @@ function contactLinkPriority(href: string, text: string): number {
  * plain fetch failed. Returns null only when nothing usable could be read.
  */
 async function fetchPageSignals(
-  context: BrowserContext,
+  getContext: BrowserSource,
   url: string,
   emitLog: (msg: string) => void,
 ): Promise<{ signals: PageSignals; finalUrl: string } | null> {
   // 1) Plain HTTP — no browser, low latency.
   const httpResult = await httpFetchSignals(url);
+  if (httpResult === 'missing') return null;
   if (httpResult && !looksJsRendered(httpResult.signals) && !isChallengePage(httpResult.signals)) {
     return httpResult;
   }
 
   // 2) Headless-browser fallback for client-rendered sites / challenge pages.
+  const context = await getContext();
+  if (!context) return httpResult;
   let page: Page | null = null;
   try {
     page = await context.newPage();
@@ -586,15 +527,16 @@ function emailSourceRank(source: EmailCandidate['source']): number {
  * (email = '' / lead_status NO_EMAIL_FOUND) so the business is never discarded.
  */
 async function crawlTargetWebsite(
-  context: BrowserContext,
+  getContext: BrowserSource,
   url: string,
   query: string,
   pageNumber: number,
   keyword: string,
   country: string,
   userId: string,
-  runState: any,
+  runState: ScraperRun,
   emitLog: (msg: string) => void,
+  listing?: PlaceResult,
 ): Promise<{ leads: LeadData[] }> {
   if (isIgnoredWebsite(url) || !(await isSafeRemoteUrl(url))) return { leads: [] };
 
@@ -603,7 +545,10 @@ async function crawlTargetWebsite(
   let companyName: string | null = null;
 
   emitLog(`Crawling website: ${url}`);
-  const home = await fetchPageSignals(context, url, emitLog);
+  let home = await fetchPageSignals(getContext, url, emitLog);
+  // Search results often point to an old sub-page. The homepage may still work.
+  const homepage = normaliseWebsiteUrl(url);
+  if (!home && homepage && homepage !== url) home = await fetchPageSignals(getContext, homepage, emitLog);
   if (!home) {
     runState.progress.failedWebsites++;
     return { leads: [] };
@@ -626,6 +571,7 @@ async function crawlTargetWebsite(
     canonicalWebsite && canonicalWebsite === redirectedWebsite ? canonicalWebsite : redirectedWebsite;
 
   companyName = chooseCompanyName([
+    listing?.name,
     companyNameFromJsonLd(homeSignals.jsonLdScripts),
     homeSignals.ogSiteName,
     homeSignals.applicationName,
@@ -670,7 +616,7 @@ async function crawlTargetWebsite(
     );
     if (alreadyStrong && emailCandidates.length >= 2) break;
 
-    const sub = await fetchPageSignals(context, subpageUrl, emitLog);
+    const sub = await fetchPageSignals(getContext, subpageUrl, emitLog);
     if (!sub) continue;
     if (!isSameCompanyWebsite(website, sub.finalUrl)) continue;
     runState.progress.pagesCrawled++;
@@ -686,8 +632,18 @@ async function crawlTargetWebsite(
     addContactCandidates(sub.signals, sub.finalUrl, emailCandidates, phoneCandidates);
   }
 
-  const rawEmailRecords = emailCandidates.map((candidate) => {
-    const normalised = normaliseEmail(candidate.email) || candidate.email.trim().toLowerCase();
+  // The same address usually appears several times on one site (link, text and
+  // markup). Keep one record per address, from its most reliable source.
+  const uniqueCandidates = new Map<string, EmailCandidate>();
+  for (const candidate of emailCandidates) {
+    const key = normaliseEmail(candidate.email) || candidate.email.trim().toLowerCase();
+    const existing = uniqueCandidates.get(key);
+    if (!existing || emailSourceRank(candidate.source) > emailSourceRank(existing.source)) {
+      uniqueCandidates.set(key, candidate);
+    }
+  }
+
+  const rawEmailRecords = [...uniqueCandidates].map(([normalised, candidate]) => {
     const validation = validateEmail(normalised);
     const isDuplicate = runState.seenEmails.has(normalised);
     runState.seenEmails.add(normalised);
@@ -736,8 +692,15 @@ async function crawlTargetWebsite(
     if (error) emitLog(`Could not persist no-email record for ${website}: ${error.message}`);
   }
 
-  const email = chooseBusinessEmail(emailCandidates, website);
-  const phone = chooseBusinessPhone(phoneCandidates);
+  let email: string | null = null;
+  for (const candidate of rankBusinessEmails(emailCandidates, website)) {
+    if (await canReceiveMail(candidate.split('@')[1] || '')) {
+      email = candidate;
+      break;
+    }
+    emitLog(`Skipped ${candidate}: its domain cannot receive email.`);
+  }
+  const phone = (listing?.phone && normalisePhone(listing.phone)) || chooseBusinessPhone(phoneCandidates);
 
   // Resolve the source/page of the chosen email for diagnostics.
   let emailSource: string | null = null;
@@ -771,6 +734,7 @@ async function crawlTargetWebsite(
         email_source_url: emailSourceUrl,
         lead_status: email ? 'EMAIL_FOUND' : 'NO_EMAIL_FOUND',
         contact_phone: phone,
+        address: listing?.address || null,
         contact_page: contactPage,
         company_name: companyName,
         search_keyword: keyword,
@@ -787,432 +751,440 @@ async function crawlTargetWebsite(
 }
 
 
+/** Supplies a shared browser on demand, or null when no browser is available. */
+type BrowserSource = () => Promise<BrowserContext | null>;
+
+interface Prospect {
+  url: string;
+  pageNumber: number;
+  listing?: PlaceResult;
+}
+
+function targetReached(runState: ScraperRun): boolean {
+  return runState.progress.contactableLeads >= runState.progress.maxLeads;
+}
+
+/** A business known only from its Google listing (no website, or the site is down). */
+function leadFromListing(listing: PlaceResult, item: QueryItem, userId: string): LeadData {
+  const website = normaliseWebsiteUrl(listing.website) || '';
+  const usableWebsite = website && !isIgnoredWebsite(website) ? website : '';
+  const now = new Date();
+  return {
+    user_id: userId,
+    business_name: listing.name,
+    company_name: listing.name,
+    website: usableWebsite,
+    email: '',
+    email_source: null,
+    email_source_url: null,
+    lead_status: 'NO_EMAIL_FOUND',
+    contact_phone: normalisePhone(listing.phone),
+    address: listing.address || null,
+    contact_page: null,
+    search_keyword: item.keyword,
+    country: item.country,
+    google_query: item.query,
+    google_page_number: 1,
+    domain: usableWebsite ? registrableDomain(usableWebsite) : '',
+    status: usableWebsite ? 'No Email' : 'No Website',
+    date_collected: now,
+    timestamp: now,
+  };
+}
+
+/** Saves one lead: database first, then queued for the Google Sheet. */
+async function persistLead(lead: LeadData, runState: ScraperRun, emitLog: (msg: string) => void) {
+  const progress = runState.progress;
+  const email = lead.email.toLowerCase();
+  if (email && runState.knownEmails.has(email)) {
+    progress.alreadyKnownLeads++;
+    return;
+  }
+  if (email) runState.knownEmails.add(email);
+
+  const result = await saveLead({
+    ...lead,
+    campaign_id: runState.campaignId,
+    spreadsheet_id: runState.spreadsheetId,
+  });
+
+  if (result.outcome === 'duplicate') {
+    progress.alreadyKnownLeads++;
+    return;
+  }
+  if (result.outcome === 'error') {
+    progress.leadSaveErrors++;
+    emitLog(`Error saving ${lead.business_name || lead.website} to the database: ${result.message}`);
+    // Without a sheet there is no second copy, so this lead is not counted.
+    if (!runState.sheetWriter) return;
+  }
+
+  runState.sheetWriter?.add({
+    ...lead,
+    campaign_id: runState.campaignId,
+    // Only leads with an email can go through the email steps.
+    ai_analysis_status: lead.email ? 'Pending' : 'Skipped',
+    email_generation_status: lead.email ? 'Pending' : 'Skipped',
+    email_status: lead.email ? 'Pending' : 'No Email',
+  });
+
+  progress.finalBusinessLeads++;
+  if (lead.email) progress.businessesWithEmail++;
+  else progress.businessesWithoutEmail++;
+  if (lead.contact_phone) progress.phoneNumbersFound++;
+  if (lead.email || lead.contact_phone) progress.contactableLeads++;
+}
+
 /**
- * Processes a single search query item by performing Google search and crawling websites.
+ * Processes a single query: finds businesses, then crawls their websites.
  */
 async function processQueryItem(
-  context: BrowserContext,
+  getContext: BrowserSource,
   item: QueryItem,
-  runState: any,
+  runState: ScraperRun,
   maxPages: number,
   userId: string,
   emitLog: (msg: string) => void,
 ) {
   const { query, keyword, country } = item;
+  const progress = runState.progress;
 
-  runState.progress.currentQuery = query;
-  runState.progress.currentKeyword = keyword;
-  runState.progress.currentCountry = country;
-  runState.progress.queriesAttempted++;
-  io.to(userId).emit('scraper:progress', runState.progress);
+  progress.currentQuery = query;
+  progress.currentKeyword = keyword;
+  progress.currentCountry = country;
+  progress.queriesAttempted++;
+  io.to(userId).emit('scraper:progress', progress);
 
-  let discoveredLinks: { url: string; pageNumber: number }[] = [];
+  let prospects: Prospect[] = [];
   try {
-    // Geo-target from the query's own country (not a fragile substring scan of the
-    // query text, which mis-classified lowercase site:.co.uk / .ca dorks as US).
     const countryCode = COUNTRY_GEO[country] || 'us';
-
-    discoveredLinks = await searchSerperAPI(query, maxPages, countryCode, emitLog);
-
-    runState.progress.searchResultsFound += discoveredLinks.length;
-    if (discoveredLinks.length > 0) {
-      runState.progress.queriesWithResults++;
+    if (item.type === 'places') {
+      const listings = await searchSerperPlaces(query, countryCode);
+      emitLog(`Found ${listings.length} local businesses for "${query}"`);
+      prospects = listings.map((listing) => ({ url: listing.website, pageNumber: 1, listing }));
+    } else {
+      prospects = await searchSerperAPI(query, maxPages, countryCode, emitLog);
     }
+    progress.searchResultsFound += prospects.length;
+    if (prospects.length > 0) progress.queriesWithResults++;
   } catch (error: any) {
     if (error instanceof QuotaExceededError) {
-      runState.progress.status = 'quota_exceeded';
+      progress.status = 'quota_exceeded';
+      progress.message = error.message;
       throw error; // Let the worker loop catch this to abort
     }
-    emitLog(`Error querying API for "${query}": ${error.message}`);
+    progress.message = error.message;
+    emitLog(`Error searching for "${query}": ${error.message}`);
   }
 
-  const crawlConcurrency = CRAWL_CONCURRENCY;
-  for (let i = 0; i < discoveredLinks.length; i += crawlConcurrency) {
-    if (runState.isCancelled) break;
+  for (let i = 0; i < prospects.length; i += CRAWL_CONCURRENCY) {
     await checkPauseState(runState);
+    if (runState.isCancelled || targetReached(runState)) break;
 
-    const batch = discoveredLinks.slice(i, i + crawlConcurrency);
     await Promise.all(
-      batch.map(async (linkInfo) => {
-        if (runState.isCancelled) return;
+      prospects.slice(i, i + CRAWL_CONCURRENCY).map(async ({ url, pageNumber, listing }) => {
+        try {
+          const crawlable = Boolean(url) && !isIgnoredWebsite(url);
 
-        // The same business appears for many query variations. Crawl it once per
-        // run so a repeated search result cannot overwrite a cleaner lead.
-        const domain = registrableDomain(linkInfo.url);
-        if (!domain || isIgnoredWebsite(linkInfo.url)) return;
-        if (runState.seenDomains.has(domain)) return;
-        runState.seenDomains.add(domain);
-        runState.progress.businessesDiscovered++;
-
-        runState.progress.currentWebsite = linkInfo.url;
-        io.to(userId).emit('scraper:progress', runState.progress);
-
-        const { leads } = await crawlTargetWebsite(
-          context,
-          linkInfo.url,
-          query,
-          linkInfo.pageNumber,
-          keyword,
-          country,
-          userId,
-          runState,
-          emitLog,
-        );
-
-        runState.progress.websitesCrawled++;
-
-        // Persist progressively so a crash never loses already-processed leads.
-        for (const lead of leads) {
-          try {
-            const payload = {
-              ...lead,
-              campaign_id: runState.campaignId,
-              spreadsheet_id: runState.spreadsheetId,
-              sheet_row_index: runState.nextRowIndex++,
-              ai_analysis_status: 'Pending',
-              email_status: 'Pending',
-              user_id: userId,
-            };
-
-            if (runState.spreadsheetId && payload.sheet_row_index) {
-              await syncLeadToSheet(userId, payload);
-              runState.progress.finalBusinessLeads++;
-              if (payload.email) {
-                runState.progress.businessesWithEmail++;
-              } else {
-                runState.progress.businessesWithoutEmail++;
-              }
-              if (payload.contact_phone) runState.progress.phoneNumbersFound++;
-              if (payload.email || payload.contact_phone) runState.progress.contactableLeads++;
+          if (!crawlable) {
+            if (!listing) return;
+            // No website of its own: still a lead when there is a phone number.
+            const phone = normalisePhone(listing.phone);
+            if (!phone) return;
+            if (runState.seenPhones.has(phone)) {
+              progress.alreadyKnownLeads++;
+              return;
             }
-          } catch (e: any) {
-            emitLog(`Error processing lead: ${e.message}`);
+            runState.seenPhones.add(phone);
+            progress.businessesDiscovered++;
+            await persistLead(leadFromListing(listing, item, userId), runState, emitLog);
+            return;
           }
+
+          // The same business appears for many query variations. Crawl it once.
+          const domain = registrableDomain(url);
+          if (!domain) return;
+          if (runState.knownDomains.has(domain)) {
+            if (!runState.seenDomains.has(domain)) progress.alreadyKnownLeads++;
+            runState.seenDomains.add(domain);
+            return;
+          }
+          if (runState.seenDomains.has(domain)) return;
+          runState.seenDomains.add(domain);
+          progress.businessesDiscovered++;
+          progress.currentWebsite = url;
+          io.to(userId).emit('scraper:progress', progress);
+
+          let { leads } = await crawlTargetWebsite(
+            getContext, url, query, pageNumber, keyword, country, userId, runState, emitLog, listing,
+          );
+          progress.websitesCrawled++;
+          if (leads.length === 0 && listing && normalisePhone(listing.phone)) {
+            leads = [leadFromListing(listing, item, userId)];
+          }
+          for (const lead of leads) await persistLead(lead, runState, emitLog);
+        } catch (error: any) {
+          emitLog(`Error processing ${url || listing?.name}: ${error.message}`);
+        } finally {
+          io.to(userId).emit('scraper:progress', progress);
         }
-        io.to(userId).emit('scraper:progress', runState.progress);
       }),
     );
   }
 }
 
+export interface ScraperOptions {
+  /** Stop after this many leads that have an email or a phone number. */
+  maxLeads?: number;
+  /** What happens after collecting: 'manual' stops there, 'automatic' continues to AI and email. */
+  automationMode?: AutomationMode | undefined;
+}
+
+/** Starts one shared browser the first time a page needs it. */
+function createBrowserSource(emitLog: (msg: string) => void) {
+  let browser: Browser | null = null;
+  let started: Promise<BrowserContext | null> | null = null;
+
+  const start = async (): Promise<BrowserContext | null> => {
+    try {
+      const proxy = new EnvironmentProxyProvider().getProxyConfig();
+      browser = await chromium.launch({
+        headless: process.env.SCRAPER_HEADLESS !== 'false',
+        args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-extensions'],
+        ...(proxy ? { proxy } : {}),
+      });
+      const context = await browser.newContext({ userAgent: USER_AGENT, viewport: { width: 1366, height: 768 }, locale: 'en-US' });
+      await context.route('**/*', async (route) => {
+        const request = route.request();
+        // Only text is needed, so skipping heavy files makes pages load faster.
+        if (['image', 'media', 'font'].includes(request.resourceType())) return route.abort();
+        if (/^https?:/i.test(request.url()) && !(await isSafeRemoteUrl(request.url()))) return route.abort('blockedbyclient');
+        return route.continue();
+      });
+      return context;
+    } catch (err: any) {
+      emitLog(`Browser not available, continuing without it: ${String(err.message).split('\n')[0]}. To install it run: npx playwright install chromium`);
+      return null;
+    }
+  };
+
+  return {
+    get: () => (started ??= start()),
+    close: async () => {
+      await started;
+      if (browser) await browser.close().catch(() => undefined);
+    },
+  };
+}
+
+function newProgress(keywords: string[], countries: string[], maxLeads: number, campaignId: string): ScraperProgress {
+  return {
+    status: 'running',
+    currentKeyword: keywords[0] || 'None',
+    currentCountry: countries[0] || 'None',
+    currentQuery: '',
+    googlePageNumber: 1,
+    keywordsCompleted: 0,
+    keywordsRemaining: keywords.length,
+    currentWebsite: 'None',
+    websitesCrawled: 0,
+    emailsFound: 0,
+    validEmailsCount: 0,
+    duplicateEmailsCount: 0,
+    invalidEmailsCount: 0,
+    progressPercent: 0,
+    estimatedTimeRemaining: 'Calculating...',
+    queriesAttempted: 0,
+    queriesWithResults: 0,
+    searchResultsFound: 0,
+    businessesDiscovered: 0,
+    pagesCrawled: 0,
+    businessesWithEmail: 0,
+    businessesWithoutEmail: 0,
+    rawEmailsFound: 0,
+    phoneNumbersFound: 0,
+    finalBusinessLeads: 0,
+    contactableLeads: 0,
+    failedWebsites: 0,
+    alreadyKnownLeads: 0,
+    leadSaveErrors: 0,
+    maxLeads,
+    campaignId,
+    spreadsheetId: '',
+  };
+}
+
 /**
- * Runs the advanced scraping lead discovery engine asynchronously with parallel workers
+ * Runs lead discovery in the background with parallel workers.
  */
 export async function runAdvancedScraper(
   userId: string,
   keywords: string[],
   countries: string[],
-  maxPages: number = 5,
+  maxPages: number = 2,
   concurrency: number = 3,
-  existingCampaignId?: string
+  options: ScraperOptions = {},
 ) {
-  const campaignId = existingCampaignId || `CMP-${Math.random().toString(36).substr(2, 6).toUpperCase()}`;
+  if (activeRuns.has(userId)) throw new Error('A lead discovery run is already active.');
+
+  const campaignId = `CMP-${randomUUID().slice(0, 8).toUpperCase()}`;
   const emitLog = (msg: string) => {
     console.log(msg);
     io.to(userId).emit('scraper:log', msg);
   };
 
-
-  const runState = {
+  const progress = newProgress(keywords, countries, options.maxLeads ?? 50, campaignId);
+  const runState: ScraperRun = {
     isCancelled: false,
     isPaused: false,
     userId,
     keywordsList: keywords,
     countriesList: countries,
-    currentKeywordIndex: 0,
-    currentCountryIndex: 0,
     campaignId,
-    spreadsheetId: null as string | null,
-    spreadsheetUrl: null as string | null,
-    nextRowIndex: 2, // Row 1 is header
-    seenDomains: new Set<string>(),
-    progress: {
-      status: 'running' as 'idle' | 'running' | 'paused' | 'completed' | 'failed' | 'quota_exceeded',
-      currentKeyword: keywords[0] || 'None',
-      currentCountry: countries[0] || 'None',
-      currentQuery: '',
-      googlePageNumber: 1,
-      keywordsCompleted: 0,
-      keywordsRemaining: keywords.length,
-      currentWebsite: 'None',
-      websitesCrawled: 0,
-      emailsFound: 0,
-      validEmailsCount: 0,
-      duplicateEmailsCount: 0,
-      invalidEmailsCount: 0,
-      progressPercent: 0,
-      estimatedTimeRemaining: 'Calculating...',
-      queriesAttempted: 0,
-      queriesWithResults: 0,
-      searchResultsFound: 0,
-      businessesDiscovered: 0,
-      pagesCrawled: 0,
-      businessesWithEmail: 0,
-      businessesWithoutEmail: 0,
-      rawEmailsFound: 0,
-      phoneNumbersFound: 0,
-      finalBusinessLeads: 0,
-      contactableLeads: 0,
-      failedWebsites: 0,
-      campaignId,
-      spreadsheetId: '',
-    },
-    seenEmails: new Set<string>(),
+    spreadsheetId: null,
+    spreadsheetUrl: null,
+    sheetWriter: null,
+    seenDomains: new Set(),
+    seenEmails: new Set(),
+    seenPhones: new Set(),
+    knownDomains: new Set(),
+    knownEmails: new Set(),
+    progress,
   };
-
-  // Initialize CRM Sheet immediately
-  try {
-    const sheetResult = await createLiveCRMSheet(userId, campaignId);
-    if (sheetResult) {
-      runState.spreadsheetId = sheetResult.spreadsheetId || null;
-      runState.spreadsheetUrl = sheetResult.spreadsheetUrl || null;
-      runState.progress.spreadsheetId = runState.spreadsheetId || '';
-    }
-  } catch (err: any) {
-    runState.progress.status = 'failed';
-    emitLog(`Failed to create Live CRM Sheet: ${err.message}`);
-    io.to(userId).emit('scraper:error', { message: 'Unable to create the Google Sheets CRM. Scraping was not started.' });
-    return [];
-  }
-
+  // Registered before any waiting, so a double click cannot start two runs.
   activeRuns.set(userId, runState);
-  io.to(userId).emit('scraper:progress', runState.progress);
+  io.to(userId).emit('scraper:progress', progress);
 
-  // Load proxy config
-  const proxyProvider = new EnvironmentProxyProvider();
-  const proxy = proxyProvider.getProxyConfig();
-
-  const isHeadless = process.env.SCRAPER_HEADLESS !== 'false';
-  const launchOptions: any = {
-    headless: isHeadless,
-    args: [
-      '--disable-blink-features=AutomationControlled',
-      '--no-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-infobars',
-      '--disable-background-networking',
-      '--disable-extensions',
-      '--window-size=1280,800',
-    ],
-  };
-
-  if (proxy) {
-    launchOptions.proxy = proxy;
-    emitLog(`Playwright using proxy: ${proxy.server}`);
-  }
-
-  let browser: Browser | null = null;
+  const browserSource = createBrowserSource(emitLog);
   const startTime = Date.now();
 
+  const finish = (status: ScraperProgress['status'], message: string) => {
+    Object.assign(progress, {
+      status,
+      message,
+      currentKeyword: 'None',
+      currentCountry: 'None',
+      currentQuery: 'None',
+      currentWebsite: 'None',
+      estimatedTimeRemaining: '0m 0s',
+    });
+    emitLog(`[LeadDiscovery] ${message}`);
+    io.to(userId).emit('scraper:progress', progress);
+    if (status === 'failed' || status === 'quota_exceeded') io.to(userId).emit('scraper:error', { message });
+  };
+
   try {
-    browser = await chromium.launch(launchOptions);
-
-    const context = await browser.newContext({
-      userAgent:
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/125.0.0.0',
-      viewport: { width: 1366, height: 768 },
-      locale: 'en-US',
-      timezoneId: 'America/New_York',
-      deviceScaleFactor: 1,
-      hasTouch: false,
-      javaScriptEnabled: true,
-    });
-
-    await context.route('**/*', async (route) => {
-      const requestUrl = route.request().url();
-      if (/^https?:/i.test(requestUrl) && !(await isSafeRemoteUrl(requestUrl))) {
-        await route.abort('blockedbyclient');
-        return;
-      }
-      await route.continue();
-    });
-
-    // Comprehensive anti-detection: override navigator properties, WebGL,
-    // plugins, and Chrome-specific objects that Google checks for automation.
-    await context.addInitScript(() => {
-      // Hide webdriver flag
-      Object.defineProperty(navigator, 'webdriver', {
-        get: () => undefined,
-      });
-
-      // Realistic navigator properties
-      Object.defineProperty(navigator, 'languages', {
-        get: () => ['en-US', 'en'],
-      });
-      Object.defineProperty(navigator, 'platform', {
-        get: () => 'Win32',
-      });
-      Object.defineProperty(navigator, 'hardwareConcurrency', {
-        get: () => 8,
-      });
-      Object.defineProperty(navigator, 'maxTouchPoints', {
-        get: () => 0,
-      });
-
-      // Chrome runtime stub — Google checks for window.chrome
-      (window as any).chrome = {
-        runtime: { id: undefined },
-        loadTimes: () => ({}),
-        csi: () => ({}),
-        app: { isInstalled: false },
-      };
-
-      // Fake plugins array (headless Chrome reports 0 plugins)
-      Object.defineProperty(navigator, 'plugins', {
-        get: () => [
-          { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer' },
-          { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai' },
-          { name: 'Native Client', filename: 'internal-nacl-plugin' },
-        ],
-      });
-
-      // Permissions query override — headless Chrome responds differently
-      const originalQuery = window.navigator.permissions?.query;
-      if (originalQuery) {
-        (window.navigator.permissions as any).query = (parameters: any) =>
-          parameters.name === 'notifications'
-            ? Promise.resolve({ state: Notification.permission } as PermissionStatus)
-            : originalQuery(parameters);
-      }
-    });
-
-    // Generate rotated queries (interleaved across countries)
-    const queryQueue = generateRotatedQueries(keywords, countries);
-    const totalQueries = queryQueue.length;
-    let queriesCompleted = 0;
-
-    // Validate query generation — fail loudly if no queries were produced
-    emitLog(
-      `[LeadDiscovery] Resolved ${totalQueries} queries for keywords=[${keywords.join(', ')}] regions=[${countries.join(', ')}]`,
-    );
-    for (const c of countries) {
-      if (!COUNTRY_MAP[c]) {
-        emitLog(`[LeadDiscovery] WARNING: Region "${c}" not found in COUNTRY_MAP.`);
-      }
+    let databaseReady = true;
+    try {
+      const known = await loadKnownLeads(userId);
+      runState.knownDomains = known.domains;
+      runState.knownEmails = known.emails;
+      runState.seenPhones = known.phones;
+      if (known.domains.size) emitLog(`[LeadDiscovery] You already have ${known.domains.size} businesses. Only new ones will be added.`);
+    } catch (err: any) {
+      databaseReady = false;
+      emitLog(`[LeadDiscovery] Could not read the leads table: ${err.message}. Run supabase/setup.sql in Supabase.`);
     }
-    if (totalQueries === 0) {
-      emitLog('[LeadDiscovery] FATAL: Zero queries generated. Check keywords and regions.');
-      runState.progress.status = 'failed';
-      io.to(userId).emit('scraper:progress', runState.progress);
-      io.to(userId).emit('scraper:error', { message: 'No search queries could be generated. Check your keywords and regions.' });
+
+    // Google Sheets is the second copy. Leads are collected even without it.
+    try {
+      const sheet = await createLiveCRMSheet(userId, campaignId);
+      runState.spreadsheetId = sheet.spreadsheetId;
+      runState.spreadsheetUrl = sheet.spreadsheetUrl || null;
+      runState.sheetWriter = new SheetLeadWriter(userId, sheet.spreadsheetId, emitLog);
+      progress.spreadsheetId = sheet.spreadsheetId;
+      if (options.automationMode) pipelineOrchestrator.setCampaignMode(sheet.spreadsheetId, options.automationMode, userId);
+    } catch (err: any) {
+      emitLog(`[LeadDiscovery] Google Sheet not created: ${err.message}. Leads are saved to the database only.`);
+      io.to(userId).emit('scraper:warning', {
+        message: 'Google Sheets is not connected. Leads are still being saved under "My Leads", but the email steps need a connected Google account.',
+      });
+    }
+
+    if (!databaseReady && !runState.sheetWriter) {
+      finish('failed', 'Nowhere to save leads: the database table is missing and Google Sheets is not connected. Run supabase/setup.sql and reconnect Google.');
       return [];
     }
 
-    // Spawn parallel workers
+    const queryQueue = generateLeadQueries(keywords, countries);
+    const totalQueries = queryQueue.length;
+    for (const country of countries) {
+      if (!COUNTRY_MAP[country]) emitLog(`[LeadDiscovery] WARNING: Region "${country}" is not supported.`);
+    }
+    emitLog(`[LeadDiscovery] Looking for ${progress.maxLeads} leads. Keywords: ${keywords.join(', ')}. Regions: ${countries.join(', ')}.`);
+
+    let queriesCompleted = 0;
     const workers = Array.from({ length: concurrency }).map(async (_, workerIndex) => {
-      while (queryQueue.length > 0 && !runState.isCancelled && runState.progress.status !== 'quota_exceeded') {
+      while (queryQueue.length > 0) {
         await checkPauseState(runState);
+        if (runState.isCancelled || progress.status === 'quota_exceeded' || targetReached(runState)) break;
         const item = queryQueue.shift();
         if (!item) break;
 
         try {
-          await processQueryItem(context, item, runState, maxPages, userId, emitLog);
+          await processQueryItem(browserSource.get, item, runState, maxPages, userId, emitLog);
         } catch (err: any) {
           emitLog(`Worker ${workerIndex} failed query "${item.query}": ${err.message}`);
         }
-
         queriesCompleted++;
 
-        // Update progress metrics
-        const progressPercent = Math.min(100, Math.round((queriesCompleted / totalQueries) * 100));
-        runState.progress.progressPercent = progressPercent;
-
-        // Estimate remaining time
-        const elapsedMs = Date.now() - startTime;
-        const avgMsPerQuery = elapsedMs / queriesCompleted;
-        const remainingQueries = totalQueries - queriesCompleted;
-        const remainingMs = remainingQueries * (avgMsPerQuery / concurrency);
-
-        const minutes = Math.floor(remainingMs / 60000);
-        const seconds = Math.floor((remainingMs % 60000) / 1000);
-        runState.progress.estimatedTimeRemaining =
-          remainingQueries > 0 ? `${minutes}m ${seconds}s` : '0m 0s';
-
-        // Approximate keywords completed based on overall queries fraction
-        runState.progress.keywordsCompleted = Math.round(
-          (queriesCompleted / totalQueries) * keywords.length,
-        );
-        runState.progress.keywordsRemaining = keywords.length - runState.progress.keywordsCompleted;
-
-        io.to(userId).emit('scraper:progress', runState.progress);
+        // Progress follows whichever is closer to done: the lead target or the queries.
+        const done = Math.min(1, Math.max(queriesCompleted / totalQueries, progress.contactableLeads / progress.maxLeads));
+        progress.progressPercent = Math.min(99, Math.round(done * 100));
+        const remainingMs = done > 0 ? ((Date.now() - startTime) / done) * (1 - done) : 0;
+        progress.estimatedTimeRemaining = `${Math.floor(remainingMs / 60000)}m ${Math.floor((remainingMs % 60000) / 1000)}s`;
+        progress.keywordsCompleted = Math.floor(done * keywords.length);
+        progress.keywordsRemaining = keywords.length - progress.keywordsCompleted;
+        if (!runState.isCancelled) io.to(userId).emit('scraper:progress', progress);
       }
     });
-
-    // Wait for all workers to finish
     await Promise.all(workers);
 
-    const queriesAttempted = runState.progress.queriesAttempted;
-    const queriesWithResults = runState.progress.queriesWithResults;
+    const unsynced = runState.sheetWriter ? await runState.sheetWriter.finish() : 0;
+    if (unsynced > 0) emitLog(`[LeadDiscovery] ${unsynced} leads are in the database but could not be written to the Google Sheet.`);
 
-    const updateCampaignState = async (status: string, scrapingStatus: string) => {
-      // Intentionally left blank: Google Sheets is now the primary DB
-      // State is inherently captured in the Sheet rows
-    };
+    const p = progress;
+    const summary = `${p.finalBusinessLeads} new leads saved (${p.businessesWithEmail} with email, ${p.phoneNumbersFound} with phone)`;
+    emitLog(
+      `[LeadDiscovery] Funnel: queries ${queriesCompleted}/${totalQueries}, results ${p.searchResultsFound}, businesses ${p.businessesDiscovered}, sites ${p.websitesCrawled}, pages ${p.pagesCrawled}, failed sites ${p.failedWebsites}, already known ${p.alreadyKnownLeads}, save errors ${p.leadSaveErrors}`,
+    );
 
-    if (runState.progress.status === 'quota_exceeded') {
-      console.error(`[LeadDiscovery] QUOTA EXCEEDED after ${queriesCompleted} queries.`);
-      runState.progress.currentKeyword = 'None';
-      runState.progress.currentCountry = 'None';
-      runState.progress.currentQuery = 'None';
-      runState.progress.currentWebsite = 'None';
-      runState.progress.estimatedTimeRemaining = '0m 0s';
-      await updateCampaignState('Failed', 'Failed');
-      io.to(userId).emit('scraper:progress', runState.progress);
-      io.to(userId).emit('scraper:error', {
-        message: `Google Custom Search API quota exceeded. Please upgrade your API plan or wait until tomorrow.`,
-      });
-    } else if (queriesAttempted > 0 && queriesWithResults === 0) {
-      // No queries returned any results
-      console.error(`[LeadDiscovery] FAILED: ${queriesCompleted} queries processed but all returned 0 results. API keys might be invalid or search engine misconfigured.`);
-      runState.progress.status = 'failed';
-      runState.progress.currentKeyword = 'None';
-      runState.progress.currentCountry = 'None';
-      runState.progress.currentQuery = 'None';
-      runState.progress.currentWebsite = 'None';
-      runState.progress.estimatedTimeRemaining = '0m 0s';
-      await updateCampaignState('Failed', 'Failed');
-      io.to(userId).emit('scraper:progress', runState.progress);
-      io.to(userId).emit('scraper:error', {
-        message: `Scraper processed ${queriesCompleted} queries but found 0 results. Check your Google Custom Search API key and Search Engine ID configuration.`,
-      });
+    if (runState.isCancelled) {
+      // Stopped by the user: keep the leads, never continue to AI or email.
+      finish('idle', `Stopped. ${summary}.`);
+    } else if (p.status === 'quota_exceeded') {
+      finish('quota_exceeded', `Search stopped: ${p.message}. Check SERPER_API_KEY and your credits at serper.dev. ${summary}.`);
+    } else if (p.queriesAttempted > 0 && p.queriesWithResults === 0) {
+      finish('failed', `No search results were returned. ${p.message || 'Check SERPER_API_KEY and your keywords'}.`);
+    } else if (p.finalBusinessLeads === 0 && p.leadSaveErrors > 0) {
+      finish('failed', 'Leads were found but could not be saved. Run supabase/setup.sql in Supabase, then try again.');
     } else {
-      // Normal completion (or partial success). Log the full funnel so a low
-      // email count can be diagnosed to the exact stage instead of guessed.
-      const p = runState.progress;
-      console.log(
-        `[LeadDiscovery] Funnel — queries: ${queriesCompleted}/${totalQueries} | searchResults: ${p.searchResultsFound} | businessesDiscovered: ${p.businessesDiscovered} | websitesCrawled: ${p.websitesCrawled} | pagesCrawled: ${p.pagesCrawled} | rawEmails: ${p.rawEmailsFound} | withEmail: ${p.businessesWithEmail} | withoutEmail: ${p.businessesWithoutEmail} | phones: ${p.phoneNumbersFound} | businessLeads: ${p.finalBusinessLeads} | contactable: ${p.contactableLeads} | failed: ${p.failedWebsites}`,
-      );
-      emitLog(
-        `[LeadDiscovery] Completed. ${p.finalBusinessLeads} business leads saved (${p.businessesWithEmail} with email, ${p.businessesWithoutEmail} without), ${p.websitesCrawled} sites crawled across ${p.pagesCrawled} pages.`,
-      );
-      runState.progress.status = 'completed';
-      runState.progress.progressPercent = 100;
-      runState.progress.currentKeyword = 'None';
-      runState.progress.currentCountry = 'None';
-      runState.progress.currentQuery = 'None';
-      runState.progress.currentWebsite = 'None';
-      runState.progress.estimatedTimeRemaining = '0m 0s';
-      await updateCampaignState('Completed', 'Completed');
-      io.to(userId).emit('scraper:progress', runState.progress);
+      p.progressPercent = 100;
+      p.keywordsCompleted = keywords.length;
+      p.keywordsRemaining = 0;
+      const known = p.alreadyKnownLeads ? ` ${p.alreadyKnownLeads} were skipped because you already have them.` : '';
+      finish('completed', `Done. ${summary}.${known}`);
       io.to(userId).emit('scraper:complete', {
-        leadsCount: runState.progress.finalBusinessLeads,
+        leadsCount: p.finalBusinessLeads,
         googleSheetUrl: runState.spreadsheetUrl,
+        message: p.message,
       });
-
-      // Trigger automatic pipeline chaining if enabled
-      if (runState.spreadsheetId) {
-        pipelineOrchestrator.onScrapingCompleted(userId, runState.campaignId, runState.spreadsheetId);
+      if (runState.spreadsheetId && p.businessesWithEmail > 0) {
+        void pipelineOrchestrator.onScrapingCompleted(userId, campaignId, runState.spreadsheetId);
       }
     }
   } catch (err: any) {
     console.error('Lead Discovery Engine run failed:', err);
-    runState.progress.status = 'failed';
-    io.to(userId).emit('scraper:progress', runState.progress);
-    io.to(userId).emit('scraper:error', { message: `Background scraper crashed: ${err.message}` });
+    await runState.sheetWriter?.finish().catch(() => 0);
+    finish('failed', `Lead discovery stopped unexpectedly: ${err.message}. Leads found so far are saved.`);
   } finally {
-    if (browser) await browser.close();
+    await browserSource.close();
     activeRuns.delete(userId);
+    lastRuns.set(userId, { ...progress });
   }
 
   return [];
 }
+
+/** Result of each user's latest run, so a page refresh still shows it. */
+export const lastRuns = new Map<string, ScraperProgress>();

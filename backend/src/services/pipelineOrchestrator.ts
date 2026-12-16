@@ -4,6 +4,7 @@ import { runAIAnalysisForCampaign, runEmailGenerationForCampaign, stopAIStage } 
 import { deliveryQueue } from './deliveryQueue';
 import { getSheetLeads, invalidateSheetCache } from './googleSheetsService';
 import { accountSendingTracker } from './accountSendingTracker';
+import { loadUserSettings, saveUserSettings } from './userSettingsStore';
 
 import { ServiceKey } from './serviceKnowledge';
 
@@ -39,6 +40,29 @@ class PipelineOrchestrator {
   // Per-user default outreach settings, captured at "Start Workflow" time before
   // the campaign sheet (and its id) exists.
   private userOutreachDefaults = new Map<string, CampaignOutreachSettings>();
+
+  // Users whose saved automation mode has been read from the database
+  private loadedUsers = new Set<string>();
+
+  /**
+   * Reads the saved automation modes once per server start. When they cannot be
+   * read, 'manual' is used: a restart must never turn on sending for someone
+   * who had switched it off.
+   */
+  public async ensureLoaded(userId: string) {
+    if (this.loadedUsers.has(userId)) return;
+    const saved = await loadUserSettings(userId);
+    if (this.loadedUsers.has(userId)) return;
+    if (saved === null) {
+      if (!this.userModes.has(userId)) this.userModes.set(userId, 'manual');
+      return;
+    }
+    this.loadedUsers.add(userId);
+    if (saved.automationMode) this.userModes.set(userId, saved.automationMode);
+    for (const [id, mode] of Object.entries(saved.campaignModes || {})) {
+      if (!this.campaignModes.has(id)) this.campaignModes.set(id, mode as AutomationMode);
+    }
+  }
 
   /** Stores the user's chosen service directions from the Start Workflow modal. */
   public setUserOutreachDefaults(userId: string, settings: CampaignOutreachSettings) {
@@ -80,6 +104,7 @@ class PipelineOrchestrator {
    */
   public setUserMode(userId: string, mode: AutomationMode) {
     this.userModes.set(userId, mode);
+    void saveUserSettings(userId, { automationMode: mode });
     logger.info(`[PipelineOrchestrator] User ${userId} automation mode set to: ${mode}`);
     io.to(userId).emit('automation:mode_updated', { userId, mode });
   }
@@ -98,8 +123,14 @@ class PipelineOrchestrator {
     this.campaignModes.set(campaignId, mode);
     logger.info(`[PipelineOrchestrator] Campaign ${campaignId} automation mode set to: ${mode}`);
     if (userId) {
+      void this.saveCampaignMode(userId, campaignId, mode);
       io.to(userId).emit('campaign:mode_updated', { campaignId, mode });
     }
+  }
+
+  private async saveCampaignMode(userId: string, campaignId: string, mode: AutomationMode) {
+    const saved = await loadUserSettings(userId);
+    if (saved) await saveUserSettings(userId, { campaignModes: { ...(saved.campaignModes || {}), [campaignId]: mode } });
   }
 
   /**
@@ -136,6 +167,12 @@ class PipelineOrchestrator {
     blocked = 0,
     reason?: string
   ) {
+    // "Finished" and "paused" updates carry no counts: keep the ones already known.
+    const previous = this.stageStates.get(campaignId);
+    if (total === 0 && completed === 0 && previous?.stage === stage) {
+      ({ total, completed } = previous);
+      failed = failed || previous.failed;
+    }
     const state: StageState = {
       campaignId,
       stage,
@@ -164,6 +201,7 @@ class PipelineOrchestrator {
 
     if (this.stageStates.get(targetCampaignId)?.status === 'stopped') return;
 
+    await this.ensureLoaded(userId);
     const mode = this.getCampaignMode(targetCampaignId, userId);
     this.updateStageState(userId, targetCampaignId, 'Scraping', 'completed', 0, 0);
 
@@ -191,6 +229,7 @@ class PipelineOrchestrator {
 
     if (this.stageStates.get(campaignId)?.status === 'stopped') return;
 
+    await this.ensureLoaded(userId);
     const mode = this.getCampaignMode(campaignId, userId);
     this.updateStageState(userId, campaignId, 'AI Analysis', 'completed', 0, 0);
 
@@ -218,6 +257,7 @@ class PipelineOrchestrator {
 
     if (this.stageStates.get(campaignId)?.status === 'stopped') return;
 
+    await this.ensureLoaded(userId);
     const mode = this.getCampaignMode(campaignId, userId);
     this.updateStageState(userId, campaignId, 'Email Generation', 'completed', 0, 0);
 
@@ -251,6 +291,13 @@ class PipelineOrchestrator {
       remaining,
       message: 'Gmail sending limit reached. Sending paused to protect your account.',
     });
+
+    // In automatic mode the rest goes out by itself when the 24 hours are over.
+    if (remaining > 0 && this.getCampaignMode(campaignId, userId) === 'automatic') {
+      accountSendingTracker.scheduleAutoResume(campaignId, userId, () => {
+        void deliveryQueue.startCampaignDelivery(campaignId, userId);
+      });
+    }
   }
 
   // ==========================================
@@ -270,6 +317,7 @@ class PipelineOrchestrator {
     }
 
     if (stage === 'Email Campaign') {
+      accountSendingTracker.cancelScheduledResume(campaignId);
       deliveryQueue.pauseCampaign(campaignId, userId);
       this.updateStageState(userId, campaignId, stage, 'paused', 0, 0);
       return { success: true, message: 'Email Campaign paused successfully.' };
@@ -291,6 +339,7 @@ class PipelineOrchestrator {
     }
 
     if (stage === 'Email Campaign') {
+      accountSendingTracker.cancelScheduledResume(campaignId);
       deliveryQueue.stopCampaign(campaignId, userId);
       this.updateStageState(userId, campaignId, stage, 'stopped', 0, 0);
       return { success: true, message: 'Email Campaign stopped successfully.' };

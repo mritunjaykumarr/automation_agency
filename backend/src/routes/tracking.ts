@@ -1,197 +1,76 @@
 import express from 'express';
-import { supabase } from '../services/supabase';
+import rateLimit from 'express-rate-limit';
 import { getSheetLeads, updateSheetRowColumns } from '../services/googleSheetsService';
 import { io } from '../index';
 import { logger } from '../utils/logger';
-import { verifyTrackingId } from '../utils/trackingTokens';
-import rateLimit from 'express-rate-limit';
+import { verifyTrackingId, verifyClickUrl } from '../utils/trackingTokens';
 
 const router = express.Router();
 
-// Rate limit tracking endpoints: 30 requests per minute per IP
-const trackingLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: 'Too many tracking requests',
-});
-
-router.use(trackingLimiter);
+// Rate limit tracking endpoints: 60 requests per minute per IP
+router.use(
+  rateLimit({ windowMs: 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false, message: 'Too many tracking requests' }),
+);
 
 // Transparent 1x1 GIF pixel
 const trackingPixel = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 
 /**
- * Handle email opens via an invisible pixel
+ * Only links signed by this server are accepted. Unsigned IDs let anyone edit
+ * another user's campaign numbers, and unsigned URLs made this an open redirect.
  */
-router.get('/open/:leadId', async (req, res) => {
-  const leadId = (req.params.leadId || '') as string;
+async function record(token: string, kind: 'open' | 'click') {
+  const verified = verifyTrackingId(token);
+  if (!verified) return;
+  const { campaignId, userId, rowIndex } = verified;
+  try {
+    const now = new Date().toISOString();
+    const lead = (await getSheetLeads(userId, campaignId)).find((item) => item.sheet_row_index === rowIndex);
+    if (!lead || lead.email_status !== 'Sent') return; // A preview before sending is not an open.
+    await updateSheetRowColumns(
+      userId,
+      campaignId,
+      rowIndex,
+      kind === 'open'
+        ? [
+            { range: 'R', values: [['Opened']] },
+            { range: 'S', values: [[(lead.open_count || 0) + 1]] },
+            { range: 'T', values: [[lead.first_open_time || now]] },
+            { range: 'U', values: [[now]] },
+            { range: 'AI', values: [[now]] },
+          ]
+        : [
+            { range: 'V', values: [['Clicked']] },
+            { range: 'W', values: [[(lead.click_count || 0) + 1]] },
+            { range: 'AI', values: [[now]] },
+          ],
+    );
+    io.to(userId).emit(kind === 'open' ? 'lead:opened' : 'lead:clicked', { campaignId, rowIndex });
+  } catch (err: any) {
+    logger.warn(`Error tracking ${kind}: ${err.message}`);
+  }
+}
 
-  // Return pixel immediately to not block the email client
+router.get('/open/:token', (req, res) => {
   res.writeHead(200, {
     'Content-Type': 'image/gif',
     'Content-Length': trackingPixel.length,
     'Cache-Control': 'no-cache, no-store, must-revalidate',
   });
   res.end(trackingPixel);
-
-  try {
-    const now = new Date().toISOString();
-
-    // Try signed token format first
-    const verified = verifyTrackingId(leadId);
-    if (verified) {
-      const { campaignId, userId, rowIndex } = verified;
-      const leads = await getSheetLeads(userId, campaignId);
-      const lead = leads.find((item) => item.sheet_row_index === rowIndex);
-      const openCount = (lead?.open_count || 0) + 1;
-      await updateSheetRowColumns(userId, campaignId, rowIndex, [
-        { range: 'R', values: [['Opened']] }, // Open Status
-        { range: 'S', values: [[openCount]] }, // Open Count
-        { range: 'T', values: [[lead?.first_open_time || now]] }, // First Open Time
-        { range: 'U', values: [[now]] },       // Last Open Time
-        { range: 'AI', values: [[now]] },      // Last Updated
-      ]);
-
-      io.to(userId).emit('lead:opened', { campaignId, rowIndex });
-      return;
-    }
-
-    // Legacy fallback: composite format (campaignId__userId__rowIndex)
-    // TODO: Remove this fallback once all existing tracking pixels expire
-    if (leadId.includes('__')) {
-      const parts = leadId.split('__');
-      if (parts.length >= 3 && parts[0] && parts[1] && parts[2]) {
-        const campaignId = parts[0];
-        const userId = parts[1];
-        const rowIndex = parseInt(parts[2], 10);
-
-        if (!isNaN(rowIndex)) {
-          const leads = await getSheetLeads(userId, campaignId);
-          const lead = leads.find((item) => item.sheet_row_index === rowIndex);
-          const openCount = (lead?.open_count || 0) + 1;
-          await updateSheetRowColumns(userId, campaignId, rowIndex, [
-            { range: 'R', values: [['Opened']] }, // Open Status
-            { range: 'S', values: [[openCount]] }, // Open Count
-            { range: 'T', values: [[lead?.first_open_time || now]] }, // First Open Time
-            { range: 'U', values: [[now]] },       // Last Open Time
-            { range: 'AI', values: [[now]] },      // Last Updated
-          ]);
-
-          io.to(userId).emit('lead:opened', { campaignId, rowIndex });
-          return;
-        }
-      }
-    }
-
-    // Fallback: check Supabase leads table if present
-    const { data: lead } = await supabase.from('leads').select('*').eq('id', leadId).single();
-    if (lead && lead.user_id) {
-      const updates: any = {
-        open_status: 'Opened',
-        open_count: (lead.open_count || 0) + 1,
-        last_open_time: now,
-        last_updated: now,
-      };
-
-      if (!lead.first_open_time) {
-        updates.first_open_time = now;
-      }
-
-      await supabase.from('leads').update(updates).eq('id', leadId);
-      io.to(lead.user_id).emit('lead:opened', { leadId });
-    }
-  } catch (err: any) {
-    logger.warn(`Error tracking open for ${leadId}: ${err.message}`);
-  }
+  void record(req.params.token, 'open');
 });
 
-/**
- * Handle email link clicks and redirect
- */
-router.get('/click/:leadId', async (req, res) => {
-  const leadId = (req.params.leadId || '') as string;
-  const targetUrl = req.query.url as string;
-
-  if (!targetUrl) {
-    return res.status(400).send('Missing target URL');
+router.get('/click/:token', (req, res) => {
+  const token = req.params.token;
+  const url = typeof req.query.url === 'string' ? req.query.url : '';
+  const signature = typeof req.query.s === 'string' ? req.query.s : '';
+  if (!/^https?:\/\//i.test(url) || !verifyClickUrl(token, url, signature)) {
+    res.status(400).send('This link is not valid.');
+    return;
   }
-
-  let parsedTarget: URL;
-  try {
-    parsedTarget = new URL(targetUrl);
-  } catch {
-    return res.status(400).send('Invalid target URL');
-  }
-  if (!['http:', 'https:'].includes(parsedTarget.protocol)) {
-    return res.status(400).send('Unsupported target URL');
-  }
-
-  // Redirect user immediately
-  res.redirect(302, parsedTarget.toString());
-
-  try {
-    const now = new Date().toISOString();
-
-    // Try signed token format first
-    const verified = verifyTrackingId(leadId);
-    if (verified) {
-      const { campaignId, userId, rowIndex } = verified;
-      const leads = await getSheetLeads(userId, campaignId);
-      const lead = leads.find((item) => item.sheet_row_index === rowIndex);
-      const clickCount = (lead?.click_count || 0) + 1;
-      await updateSheetRowColumns(userId, campaignId, rowIndex, [
-        { range: 'V', values: [['Clicked']] }, // Click Status
-        { range: 'W', values: [[clickCount]] }, // Click Count
-        { range: 'AI', values: [[now]] },       // Last Updated
-      ]);
-
-      io.to(userId).emit('lead:clicked', { campaignId, rowIndex });
-      return;
-    }
-
-    // Legacy fallback: composite format
-    if (leadId.includes('__')) {
-      const parts = leadId.split('__');
-      if (parts.length >= 3 && parts[0] && parts[1] && parts[2]) {
-        const campaignId = parts[0];
-        const userId = parts[1];
-        const rowIndex = parseInt(parts[2], 10);
-
-        if (!isNaN(rowIndex)) {
-          const leads = await getSheetLeads(userId, campaignId);
-          const lead = leads.find((item) => item.sheet_row_index === rowIndex);
-          const clickCount = (lead?.click_count || 0) + 1;
-          await updateSheetRowColumns(userId, campaignId, rowIndex, [
-            { range: 'V', values: [['Clicked']] }, // Click Status
-            { range: 'W', values: [[clickCount]] }, // Click Count
-            { range: 'AI', values: [[now]] },       // Last Updated
-          ]);
-
-          io.to(userId).emit('lead:clicked', { campaignId, rowIndex });
-          return;
-        }
-      }
-    }
-
-    const { data: lead } = await supabase.from('leads').select('*').eq('id', leadId).single();
-    if (lead && lead.user_id) {
-      await supabase
-        .from('leads')
-        .update({
-          click_status: 'Clicked',
-          click_count: (lead.click_count || 0) + 1,
-          click_time: now,
-          last_updated: now,
-        })
-        .eq('id', leadId);
-
-      io.to(lead.user_id).emit('lead:clicked', { leadId });
-    }
-  } catch (err: any) {
-    logger.warn(`Error tracking click for ${leadId}: ${err.message}`);
-  }
+  res.redirect(302, url);
+  void record(token, 'click');
 });
 
 export default router;
