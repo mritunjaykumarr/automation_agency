@@ -8,6 +8,8 @@ export interface TenantProfile {
   portfolioUrl: string;
   calendlyFallbackUrl: string;
   email?: string;
+  phone?: string;
+  postalAddress?: string;
 }
 
 const DEFAULT_PROFILE: TenantProfile = {
@@ -16,6 +18,9 @@ const DEFAULT_PROFILE: TenantProfile = {
   agencyName: process.env.TENANT_AGENCY_NAME || 'DevCraft Studio',
   portfolioUrl: process.env.TENANT_PORTFOLIO_URL || 'https://mritify.online',
   calendlyFallbackUrl: process.env.TENANT_CALENDLY_URL || 'https://calendly.com/mritunjaydevv/30min',
+  email: process.env.TENANT_EMAIL || '',
+  phone: process.env.TENANT_PHONE || '',
+  postalAddress: process.env.TENANT_POSTAL_ADDRESS || '',
 };
 
 // In-memory cache per user
@@ -40,18 +45,21 @@ export async function getTenantProfile(userId?: string): Promise<TenantProfile> 
     // Try loading from Supabase user_profiles table (if it exists)
     const { data, error } = await supabase
       .from('user_profiles')
-      .select('display_name, title, agency_name, portfolio_url, calendly_url, email')
+      .select('*')
       .eq('user_id', userId)
-      .single();
+      .maybeSingle();
 
     if (!error && data) {
       const profile: TenantProfile = {
+        // An emptied field stays empty: only fields never saved use the defaults.
         name: data.display_name || DEFAULT_PROFILE.name,
-        title: data.title || DEFAULT_PROFILE.title,
+        title: data.title ?? DEFAULT_PROFILE.title,
         agencyName: data.agency_name || DEFAULT_PROFILE.agencyName,
-        portfolioUrl: data.portfolio_url || DEFAULT_PROFILE.portfolioUrl,
-        calendlyFallbackUrl: data.calendly_url || DEFAULT_PROFILE.calendlyFallbackUrl,
-        email: data.email,
+        portfolioUrl: data.portfolio_url ?? DEFAULT_PROFILE.portfolioUrl,
+        calendlyFallbackUrl: data.calendly_url ?? DEFAULT_PROFILE.calendlyFallbackUrl,
+        email: data.email ?? DEFAULT_PROFILE.email,
+        phone: data.phone ?? DEFAULT_PROFILE.phone,
+        postalAddress: data.postal_address ?? DEFAULT_PROFILE.postalAddress,
       };
       profileCache.set(userId, { profile, expiry: Date.now() + CACHE_TTL_MS });
       return profile;

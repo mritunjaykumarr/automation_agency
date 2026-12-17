@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '../../store/authStore';
+import { BACKEND_URL } from '@/lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ShieldCheck,
@@ -135,7 +136,7 @@ export default function QAPage() {
     }
   };
 
-  const API_BASE = process.env.NEXT_PUBLIC_BACKEND_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
+  const API_BASE = BACKEND_URL;
 
   // Fetch test suite catalog
   useEffect(() => {

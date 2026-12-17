@@ -44,6 +44,23 @@ export const CRM_HEADERS = [
   'AI Website Analysis',    // AL (37)
 ];
 
+/**
+ * Runs a Google API call and waits and retries on quota (429) and server errors.
+ * Sheets allows about 60 writes per minute per user, so this is expected.
+ */
+export async function withGoogleRetry<T>(call: () => Promise<T>, attempts = 5): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await call();
+    } catch (err: any) {
+      const status = Number(err?.code || err?.status || err?.response?.status);
+      const retryable = status === 429 || status >= 500 || ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(err?.code);
+      if (!retryable || attempt >= attempts) throw err;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(30000, 2 ** attempt * 1000) + Math.random() * 500));
+    }
+  }
+}
+
 // In-memory cache to prevent Google Sheets 60 req/min quota exhaustion
 interface CacheEntry<T> {
   data: T;
@@ -51,8 +68,14 @@ interface CacheEntry<T> {
 }
 const leadsCache = new Map<string, CacheEntry<any[]>>();
 const campaignsCache = new Map<string, CacheEntry<any[]>>();
+// The version of a sheet that leadsCache holds (Google Drive's modifiedTime)
+const sheetVersions = new Map<string, string>();
+// Loads in progress, so several screens asking at once cause one load
+const campaignLoads = new Map<string, Promise<any[]>>();
+let cacheGeneration = 0;
 
 export function invalidateSheetCache(spreadsheetId?: string) {
+  cacheGeneration++;
   if (spreadsheetId) {
     for (const key of leadsCache.keys()) {
       if (key.includes(spreadsheetId)) {
@@ -79,6 +102,9 @@ export async function createLiveCRMSheet(userId: string, campaignId: string) {
         properties: {
           title: `Live CRM Tracker - ${campaignId} - ${today}`,
         },
+        // Named explicitly: accounts in other languages get e.g. "Hoja 1",
+        // and every later read and write uses "Sheet1".
+        sheets: [{ properties: { title: 'Sheet1', gridProperties: { rowCount: 5000, columnCount: CRM_HEADERS.length, frozenRowCount: 1 } } }],
       },
       fields: 'spreadsheetId,spreadsheetUrl',
     });
@@ -91,115 +117,175 @@ export async function createLiveCRMSheet(userId: string, campaignId: string) {
     }
 
     // Insert headers
-    await sheets.spreadsheets.values.append({
-      spreadsheetId,
-      range: 'Sheet1!A1',
-      valueInputOption: 'USER_ENTERED',
-      requestBody: {
-        values: [CRM_HEADERS],
-      },
-    });
+    await withGoogleRetry(() =>
+      sheets.spreadsheets.values.update({
+        spreadsheetId,
+        range: 'Sheet1!A1:AL1',
+        valueInputOption: 'RAW',
+        requestBody: { values: [CRM_HEADERS] },
+      }),
+    );
 
     invalidateSheetCache();
     return { spreadsheetId, spreadsheetUrl };
   } catch (err: any) {
-    logger.error('Error creating CRM Sheet:', err);
+    logger.error(`Error creating CRM Sheet: ${err.message}`);
     throw new Error(`Google Sheets integration failed: ${err.message}`);
   }
 }
 
+/** Builds the 38 column values of one lead row (see CRM_HEADERS). */
+function buildLeadRow(lead: any): (string | number)[] {
+  const isEmailSent = lead.email_status === 'Sent';
+  const emailSentCol = isEmailSent ? 'Yes' : 'No';
+
+  return [
+    lead.company_name || 'N/A',                                    // A (0)
+    lead.business_name || 'N/A',                                   // B (1)
+    lead.website || 'N/A',                                         // C (2)
+    lead.email || 'N/A',                                           // D (3)
+    lead.contact_phone || 'N/A',                                   // E (4)
+    lead.search_keyword || 'N/A',                                  // F (5)
+    lead.google_query || 'N/A',                                    // G (6)
+    lead.country || 'N/A',                                         // H (7)
+    lead.date_collected ? new Date(lead.date_collected).toISOString() : 'N/A', // I (8)
+    lead.status || 'Completed',                                    // J (9)
+    lead.ai_analysis_status || lead.ai_status || 'Pending',        // K (10)
+    lead.email_generation_status || 'Pending',                     // L (11)
+    lead.email_status || 'Pending',                                // M (12)
+    emailSentCol,                                                  // N (13)
+    lead.sent_time ? new Date(lead.sent_time).toISOString() : '',  // O (14)
+    lead.delivery_status || 'Not Sent',                            // P (15)
+    lead.delivered_time ? new Date(lead.delivered_time).toISOString() : '', // Q (16)
+    lead.open_status || 'Unopened',                                // R (17)
+    lead.open_count || 0,                                          // S (18)
+    lead.first_open_time ? new Date(lead.first_open_time).toISOString() : '', // T (19)
+    lead.last_open_time ? new Date(lead.last_open_time).toISOString() : '',   // U (20)
+    lead.click_status || 'Not Clicked',                            // V (21)
+    lead.click_count || 0,                                         // W (22)
+    lead.reply_status || 'No Reply',                               // X (23)
+    lead.reply_time ? new Date(lead.reply_time).toISOString() : '', // Y (24)
+    lead.ai_reply_status || 'Pending',                             // Z (25)
+    lead.conversation_status || 'Pending',                         // AA (26)
+    lead.follow_up_status || 'None',                               // AB (27)
+    lead.follow_up_count || 0,                                     // AC (28)
+    lead.last_follow_up_date ? new Date(lead.last_follow_up_date).toISOString() : '', // AD (29)
+    lead.meeting_status || 'No Meeting',                           // AE (30)
+    lead.calendly_booking || '',                                   // AF (31)
+    lead.campaign_id || '',                                        // AG (32)
+    lead.error_message || '',                                      // AH (33)
+    new Date().toISOString(),                                      // AI (34)
+    lead.generated_email_subject || '',                            // AJ (35)
+    lead.generated_email_body || '',                               // AK (36)
+    lead.ai_analysis || lead.scraped_text || '',                   // AL (37)
+  ];
+}
+
 /**
- * Syncs a full lead row to the Live CRM Google Sheet based on sheet_row_index.
+ * Writes the leads of one discovery run to its sheet in batches.
+ *
+ * Leads are queued and written together every few seconds. One request per
+ * lead used up Google's write quota, and rows were then silently lost.
  */
-export async function syncLeadToSheet(userId: string, lead: any) {
-  try {
-    if (!lead.spreadsheet_id || !lead.sheet_row_index) {
-      return;
-    }
+export class SheetLeadWriter {
+  private queue: any[] = [];
+  private nextRow = 2; // Row 1 is the header.
+  private working: Promise<void> = Promise.resolve();
+  private timer: NodeJS.Timeout | null = null;
 
-    const auth = await getAuthenticatedClient(userId);
-    const sheets = google.sheets({ version: 'v4', auth });
+  constructor(
+    private userId: string,
+    private spreadsheetId: string,
+    private log: (message: string) => void,
+    private flushMs = 4000,
+  ) {}
 
-    const isEmailSent = lead.email_status === 'Sent';
-    const emailSentCol = isEmailSent ? 'Yes' : 'No';
-
-    const rowValues = [
-      lead.company_name || 'N/A',                                    // A (0)
-      lead.business_name || 'N/A',                                   // B (1)
-      lead.website || 'N/A',                                         // C (2)
-      lead.email || 'N/A',                                           // D (3)
-      lead.contact_phone || 'N/A',                                   // E (4)
-      lead.search_keyword || 'N/A',                                  // F (5)
-      lead.google_query || 'N/A',                                    // G (6)
-      lead.country || 'N/A',                                         // H (7)
-      lead.date_collected ? new Date(lead.date_collected).toISOString() : 'N/A', // I (8)
-      lead.status || 'Completed',                                    // J (9)
-      lead.ai_analysis_status || lead.ai_status || 'Pending',        // K (10)
-      lead.email_generation_status || 'Pending',                     // L (11)
-      lead.email_status || 'Pending',                                // M (12)
-      emailSentCol,                                                  // N (13)
-      lead.sent_time ? new Date(lead.sent_time).toISOString() : '',  // O (14)
-      lead.delivery_status || 'Not Sent',                            // P (15)
-      lead.delivered_time ? new Date(lead.delivered_time).toISOString() : '', // Q (16)
-      lead.open_status || 'Unopened',                                // R (17)
-      lead.open_count || 0,                                          // S (18)
-      lead.first_open_time ? new Date(lead.first_open_time).toISOString() : '', // T (19)
-      lead.last_open_time ? new Date(lead.last_open_time).toISOString() : '',   // U (20)
-      lead.click_status || 'Not Clicked',                            // V (21)
-      lead.click_count || 0,                                         // W (22)
-      lead.reply_status || 'No Reply',                               // X (23)
-      lead.reply_time ? new Date(lead.reply_time).toISOString() : '', // Y (24)
-      lead.ai_reply_status || 'Pending',                             // Z (25)
-      lead.conversation_status || 'Pending',                         // AA (26)
-      lead.follow_up_status || 'None',                               // AB (27)
-      lead.follow_up_count || 0,                                     // AC (28)
-      lead.last_follow_up_date ? new Date(lead.last_follow_up_date).toISOString() : '', // AD (29)
-      lead.meeting_status || 'No Meeting',                           // AE (30)
-      lead.calendly_booking || '',                                   // AF (31)
-      lead.campaign_id || '',                                        // AG (32)
-      lead.error_message || '',                                      // AH (33)
-      new Date().toISOString(),                                      // AI (34)
-      lead.generated_email_subject || '',                            // AJ (35)
-      lead.generated_email_body || '',                               // AK (36)
-      lead.ai_analysis || lead.scraped_text || '',                   // AL (37)
-    ];
-
-    const rowIndex = lead.sheet_row_index;
-    const range = `Sheet1!A${rowIndex}:AL${rowIndex}`;
-
-    let success = false;
-    let attempts = 0;
-    while (!success && attempts < 4) {
-      try {
-        await sheets.spreadsheets.values.update({
-          spreadsheetId: lead.spreadsheet_id,
-          range,
-          valueInputOption: 'USER_ENTERED',
-          requestBody: { values: [rowValues] },
-        });
-        success = true;
-      } catch (apiErr: any) {
-        if (apiErr.code === 429) {
-          attempts++;
-          const waitTime = Math.pow(2, attempts) * 1000;
-          await new Promise((res) => setTimeout(res, waitTime));
-        } else {
-          throw apiErr;
-        }
-      }
-    }
-
-    invalidateSheetCache(lead.spreadsheet_id);
-    logger.info(`Synced lead to Google Sheet ${lead.spreadsheet_id} row ${rowIndex}`);
-  } catch (err: any) {
-    logger.error(`Error syncing lead to sheet:`, err.message || err);
+  public add(lead: any) {
+    this.queue.push(lead);
+    this.timer ??= setTimeout(() => {
+      this.timer = null;
+      void this.flush();
+    }, this.flushMs);
   }
+
+  private flush(): Promise<void> {
+    this.working = this.working.then(async () => {
+      const batch = this.queue.slice(0, 200);
+      if (batch.length === 0) return;
+      try {
+        const auth = await getAuthenticatedClient(this.userId);
+        const sheets = google.sheets({ version: 'v4', auth });
+        // A fixed range makes a retry overwrite the same rows instead of adding them twice.
+        await withGoogleRetry(() =>
+          sheets.spreadsheets.values.update({
+            spreadsheetId: this.spreadsheetId,
+            range: `Sheet1!A${this.nextRow}:AL${this.nextRow + batch.length - 1}`,
+            valueInputOption: 'RAW',
+            requestBody: { values: batch.map(buildLeadRow) },
+          }),
+        );
+        this.nextRow += batch.length;
+        this.queue.splice(0, batch.length);
+        invalidateSheetCache(this.spreadsheetId);
+      } catch (err: any) {
+        // Kept in the queue, and tried again with the next batch.
+        this.log(`Google Sheet write failed, will retry: ${err.message}`);
+      }
+    });
+    return this.working;
+  }
+
+  /** Writes everything still queued. Returns how many leads could not be written. */
+  public async finish(): Promise<number> {
+    if (this.timer) clearTimeout(this.timer);
+    for (let before = Infinity; this.queue.length > 0 && this.queue.length < before; ) {
+      before = this.queue.length;
+      await this.flush();
+    }
+    return this.queue.length;
+  }
+}
+
+/**
+ * The only leads a campaign may email: the text passed quality review, it was
+ * not sent before, and the person has not answered or bounced.
+ */
+export function isReadyToSend(lead: any): boolean {
+  return Boolean(
+    lead.email &&
+      lead.email !== 'N/A' &&
+      lead.email_generation_status === 'Ready' &&
+      lead.generated_email_subject &&
+      lead.generated_email_body &&
+      ['', 'Pending', 'Queued', 'Blocked'].includes(lead.email_status || '') &&
+      lead.reply_status !== 'Reply Received',
+  );
 }
 
 /**
  * Retrieves all spreadsheets matching "Live CRM Tracker -" for the user with caching
  */
-export async function getCampaignSheets(userId: string) {
+export function getCampaignSheets(userId: string): Promise<any[]> {
+  const active = campaignLoads.get(userId);
+  if (active) return active;
+  const load = loadCampaignSheets(userId).finally(() => campaignLoads.delete(userId));
+  campaignLoads.set(userId, load);
+  return load;
+}
+
+/** Reads a sheet only when it changed since the last time. */
+async function leadsForList(userId: string, file: { id: string; modifiedTime?: string | null }) {
+  const key = `${userId}:${file.id}`;
+  const cached = leadsCache.get(key);
+  if (cached && file.modifiedTime && sheetVersions.get(key) === file.modifiedTime) return cached.data;
+  if (cached) cached.expiry = 0;
+  // Two attempts only: one busy sheet must not keep the whole list waiting.
+  const leads = await getSheetLeads(userId, file.id, 2);
+  if (file.modifiedTime) sheetVersions.set(key, file.modifiedTime);
+  return leads;
+}
+
+async function loadCampaignSheets(userId: string): Promise<any[]> {
   const cached = campaignsCache.get(userId);
   if (cached && Date.now() < cached.expiry) {
     return cached.data;
@@ -209,16 +295,30 @@ export async function getCampaignSheets(userId: string) {
     const auth = await getAuthenticatedClient(userId);
     const drive = google.drive({ version: 'v3', auth });
 
-    const res = await drive.files.list({
+    const generation = cacheGeneration;
+    const res = await withGoogleRetry(() => drive.files.list({
       q: "name contains 'Live CRM Tracker - ' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false",
       fields: 'files(id, name, createdTime, modifiedTime)',
       orderBy: 'createdTime desc',
-      pageSize: 20,
-    });
+      pageSize: 30,
+    }), 3);
 
     const files = res.data.files || [];
     const campaigns: any[] = [];
-    const sheets = google.sheets({ version: 'v4', auth });
+
+    // Read four sheets at a time. One after another took minutes with many campaigns.
+    const loaded = new Map<string, any[] | null>();
+    const waiting = files.filter((file) => file.id && file.name);
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      for (let file = waiting.shift(); file; file = waiting.shift()) {
+        try {
+          loaded.set(file.id!, await leadsForList(userId, { id: file.id!, modifiedTime: file.modifiedTime ?? null }));
+        } catch (err: any) {
+          logger.warn(`Error reading sheet ${file.id}: ${err.message}`);
+          loaded.set(file.id!, null);
+        }
+      }
+    }));
 
     for (const file of files) {
       if (!file.name || !file.id) continue;
@@ -229,81 +329,33 @@ export async function getCampaignSheets(userId: string) {
         name = parts.slice(1, parts.length - 1).join(' - ') || parts.slice(1).join(' - ');
       }
 
-      let totalLeads = 0;
-      let validEmails = 0;
-      let aiCompleted = 0;
-      let emailsGenerated = 0;
-      let emailsSent = 0;
-      let emailsBlocked = 0;
-      let repliesReceived = 0;
-      let meetingsScheduled = 0;
-      let meetingsRequested = 0;
-      let errorOccurred = false;
-      let sendLimitReached = false;
-      let lastErrorMessage = '';
+      const rows = loaded.get(file.id) || [];
+      const errorOccurred = !loaded.get(file.id);
 
-      // Check cached leads for this sheet first
-      const cachedLeads = leadsCache.get(file.id);
-      if (cachedLeads && Date.now() < cachedLeads.expiry) {
-        const rows = cachedLeads.data;
-        totalLeads = rows.length;
-        for (const lead of rows) {
-          if (lead.email && lead.email !== 'N/A') validEmails++;
-          if (lead.ai_status === 'Completed' || lead.ai_analysis_status === 'Completed') aiCompleted++;
-          if (lead.email_generation_status === 'Ready' || lead.email_generation_status === 'Completed' || lead.generated_email_subject) emailsGenerated++;
-          if (lead.email_status === 'Sent') emailsSent++;
-          if (lead.email_status === 'Blocked' || (lead.error_message && lead.error_message.toLowerCase().includes('limit'))) {
-            emailsBlocked++;
-            sendLimitReached = true;
-            lastErrorMessage = lead.error_message;
-          }
-          if (lead.reply_status === 'Reply Received' || lead.reply_status === 'Replied') repliesReceived++;
-          if (lead.meeting_status === 'Calendly Booked') meetingsScheduled++;
-          if (lead.meeting_status === 'Meeting Requested') meetingsRequested++;
-        }
-      } else {
-        try {
-          const sheetRes = await sheets.spreadsheets.values.get({
-            spreadsheetId: file.id,
-            range: 'Sheet1!A2:AL',
-          });
-          const rows = sheetRes.data.values || [];
-          totalLeads = rows.length;
+      const count = (test: (lead: any) => unknown) => rows.filter((lead) => test(lead)).length;
+      const hasEmail = (lead: any) => lead.email && lead.email !== 'N/A';
+      const totalLeads = rows.length;
+      const validEmails = count(hasEmail);
+      const aiCompleted = count((l) => l.ai_analysis_status === 'Completed' || l.ai_analysis_status === 'Skipped');
+      const emailsGenerated = count((l) => ['Ready', 'Completed'].includes(l.email_generation_status));
+      const needsReview = count((l) => l.email_generation_status === 'Manual Review');
+      const emailsSent = count((l) => l.email_status === 'Sent' || l.email_status === 'Bounced');
+      const emailsToSend = count(isReadyToSend);
+      const blocked = rows.filter((l) => l.email_status === 'Blocked');
+      const emailsBlocked = blocked.length;
+      const sendLimitReached = emailsBlocked > 0;
+      const lastErrorMessage = blocked[0]?.error_message || '';
+      const repliesReceived = count((l) => l.reply_status === 'Reply Received' || l.reply_status === 'Replied');
+      const meetingsScheduled = count((l) => l.meeting_status === 'Calendly Booked');
+      const meetingsRequested = count((l) => l.meeting_status === 'Meeting Requested');
 
-          for (const row of rows) {
-            const email = row[3];
-            const aiStatus = row[10];
-            const emailGenStatus = row[11];
-            const emailStatus = row[12];
-            const replyStatus = row[23];
-            const meetingStatus = row[30];
-            const errorMsg = row[33] || '';
-            const subject = row[35];
-
-            if (email && email !== 'N/A') validEmails++;
-            if (aiStatus === 'Completed') aiCompleted++;
-            if (emailGenStatus === 'Ready' || emailGenStatus === 'Completed' || subject) emailsGenerated++;
-            if (emailStatus === 'Sent') emailsSent++;
-            if (emailStatus === 'Blocked' || errorMsg.toLowerCase().includes('limit')) {
-              emailsBlocked++;
-              sendLimitReached = true;
-              lastErrorMessage = errorMsg;
-            }
-            if (replyStatus === 'Reply Received' || replyStatus === 'Replied') repliesReceived++;
-            if (meetingStatus === 'Calendly Booked') meetingsScheduled++;
-            if (meetingStatus === 'Meeting Requested') meetingsRequested++;
-          }
-        } catch (err: any) {
-          logger.warn(`Error reading sheet ${file.id}: ${err.message}`);
-          errorOccurred = true;
-        }
-      }
-
-      // Compute individual stage statuses
+      // Compute individual stage statuses. Leads held for review count as
+      // written, otherwise a campaign could never move past "Generate Emails".
+      const written = emailsGenerated + needsReview;
       const scrapingStatus = totalLeads > 0 ? 'Completed' : 'Pending';
-      const aiStatus = aiCompleted >= totalLeads && totalLeads > 0 ? 'Completed' : aiCompleted > 0 ? 'Running' : 'Pending';
-      const emailGenStatus = emailsGenerated >= validEmails && validEmails > 0 ? 'Completed' : emailsGenerated > 0 ? 'Running' : 'Pending';
-      const emailCampStatus = sendLimitReached ? 'Blocked' : emailsSent >= validEmails && validEmails > 0 ? 'Completed' : emailsSent > 0 ? 'Running' : 'Pending';
+      const aiStatus = aiCompleted >= totalLeads && totalLeads > 0 ? 'Completed' : aiCompleted > 0 && validEmails > 0 ? 'In Progress' : 'Pending';
+      const emailGenStatus = written >= validEmails && validEmails > 0 ? 'Completed' : written > 0 ? 'In Progress' : 'Pending';
+      const emailCampStatus = sendLimitReached ? 'Blocked' : emailsSent > 0 && emailsToSend === 0 ? 'Completed' : emailsSent > 0 ? 'In Progress' : 'Pending';
 
       // Dynamic next pending stage determination
       let nextStage = 'AI Analysis';
@@ -337,18 +389,19 @@ export async function getCampaignSheets(userId: string) {
         name: name,
         country: '',
         keywords: '',
-        status: sendLimitReached ? 'Limit Reached' : errorOccurred ? 'Rate Limited' : 'Active',
+        status: sendLimitReached ? 'Limit Reached' : errorOccurred ? 'Sheet Unavailable' : 'Active',
         spreadsheet_id: file.id,
         total_leads: totalLeads,
         valid_emails: validEmails,
         invalid_emails: 0,
         duplicate_emails: 0,
         ai_pending: Math.max(0, totalLeads - aiCompleted),
+        needs_review: needsReview,
         ai_completed: aiCompleted,
         emails_generated: emailsGenerated,
         emails_sent: emailsSent,
         emails_blocked: emailsBlocked,
-        emails_remaining: Math.max(0, validEmails - emailsSent),
+        emails_remaining: emailsToSend,
         replies_received: repliesReceived,
         meetings_scheduled: meetingsScheduled,
         meetings_requested: meetingsRequested,
@@ -367,10 +420,11 @@ export async function getCampaignSheets(userId: string) {
       });
     }
 
-    campaignsCache.set(userId, { data: campaigns, expiry: Date.now() + 20000 }); // Cache for 20s
+    // Not cached when a row changed during loading, or the old numbers would stay visible.
+    if (generation === cacheGeneration) campaignsCache.set(userId, { data: campaigns, expiry: Date.now() + 20000 });
     return campaigns;
   } catch (err: any) {
-    logger.error('Error fetching campaign sheets:', err);
+    logger.error(`Error fetching campaign sheets: ${err.message}`);
     const stale = campaignsCache.get(userId);
     if (stale) return stale.data;
     throw err;
@@ -380,8 +434,10 @@ export async function getCampaignSheets(userId: string) {
 /**
  * Retrieves leads from a specific spreadsheet with smart caching
  */
-export async function getSheetLeads(userId: string, spreadsheetId: string) {
-  const cached = leadsCache.get(spreadsheetId);
+export async function getSheetLeads(userId: string, spreadsheetId: string, attempts = 5) {
+  // Keyed by user as well: a cached sheet must never be served to someone else.
+  const cacheKey = `${userId}:${spreadsheetId}`;
+  const cached = leadsCache.get(cacheKey);
   if (cached && Date.now() < cached.expiry) {
     return cached.data;
   }
@@ -390,10 +446,10 @@ export async function getSheetLeads(userId: string, spreadsheetId: string) {
     const auth = await getAuthenticatedClient(userId);
     const sheets = google.sheets({ version: 'v4', auth });
 
-    const res = await sheets.spreadsheets.values.get({
-      spreadsheetId,
-      range: 'Sheet1!A2:AL',
-    });
+    const res = await withGoogleRetry(() =>
+      sheets.spreadsheets.values.get({ spreadsheetId, range: 'Sheet1!A2:AL' }),
+      attempts,
+    );
 
     const rows = res.data.values || [];
     const leads = rows.map((row, idx) => {
@@ -443,11 +499,11 @@ export async function getSheetLeads(userId: string, spreadsheetId: string) {
       };
     });
 
-    leadsCache.set(spreadsheetId, { data: leads, expiry: Date.now() + 30000 }); // Cache for 30s
+    leadsCache.set(cacheKey, { data: leads, expiry: Date.now() + 30000 }); // Cache for 30s
     return leads;
   } catch (err: any) {
-    logger.error('Error fetching sheet leads:', err.message);
-    const stale = leadsCache.get(spreadsheetId);
+    logger.error(`Error fetching sheet leads: ${err.message}`);
+    const stale = leadsCache.get(cacheKey);
     if (stale) {
       logger.warn(`Serving stale cache for sheet ${spreadsheetId}`);
       return stale.data;
@@ -474,13 +530,14 @@ export async function updateSheetRowColumns(
       values: u.values,
     }));
 
-    await sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId,
-      requestBody: {
-        valueInputOption: 'USER_ENTERED',
-        data,
-      },
-    });
+    await withGoogleRetry(() =>
+      sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId,
+        // RAW stores values exactly as given. With USER_ENTERED, "+44 20..." became
+        // a number and scraped text starting with "=" ran as a formula.
+        requestBody: { valueInputOption: 'RAW', data },
+      }),
+    );
 
     invalidateSheetCache(spreadsheetId);
   } catch (err: any) {
@@ -555,7 +612,7 @@ export async function appendLeadToSheet(
   await sheets.spreadsheets.values.append({
     spreadsheetId,
     range: 'Sheet1!A:AL',
-    valueInputOption: 'USER_ENTERED',
+    valueInputOption: 'RAW',
     requestBody: {
       values: [rowValues],
     },

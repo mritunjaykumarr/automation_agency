@@ -47,8 +47,19 @@ export class CalendlyService {
    * Gets event types (booking links) for a user
    */
   public static async getEventTypes(userUri: string) {
-    const data = await this.request(`/event_types?user=${userUri}`);
+    const data = await this.request(`/event_types?user=${encodeURIComponent(userUri)}&active=true`);
     return data.collection;
+  }
+
+  public static isConfigured(): boolean {
+    return Boolean(CALENDLY_API_TOKEN) && !CALENDLY_API_TOKEN!.startsWith('your_');
+  }
+
+  /** True when this person has a confirmed meeting that was booked after the given time. */
+  public static async hasBooking(userUri: string, inviteeEmail: string, since: string): Promise<boolean> {
+    const query = new URLSearchParams({ user: userUri, invitee_email: inviteeEmail, status: 'active', count: '20' });
+    const data: any = await this.request(`/scheduled_events?${query}`);
+    return (data.collection || []).some((event: any) => !since || new Date(event.created_at) >= new Date(since));
   }
 
   /**

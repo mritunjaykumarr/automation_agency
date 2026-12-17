@@ -54,10 +54,10 @@ export function getBaseOAuth2Client() {
  */
 async function markGoogleConnectionDead(userId: string, reason: string) {
   try {
-    await supabase
-      .from('user_tokens')
-      .update({ google_access_token: null, google_refresh_token: null, updated_at: new Date() })
-      .eq('user_id', userId);
+    // Remove the row. google_access_token is NOT NULL, so the earlier attempt to
+    // blank it always failed and the dead account was polled forever.
+    const { error } = await supabase.from('user_tokens').delete().eq('user_id', userId);
+    if (error) throw new Error(error.message);
   } catch (e: any) {
     logger.error(`[GoogleAuth] Failed to clear dead tokens for ${userId}: ${e.message}`);
   }

@@ -76,3 +76,40 @@ export function verifyTrackingId(token: string): { campaignId: string; userId: s
     return null;
   }
 }
+
+function signUrl(token: string, url: string): string {
+  return crypto.createHmac(ALGORITHM, getSecret()).update(`click:${token}:${url}`).digest('base64url').slice(0, 32);
+}
+
+export function verifyClickUrl(token: string, url: string, signature: string): boolean {
+  try {
+    const expected = Buffer.from(signUrl(token, url));
+    const given = Buffer.from(signature);
+    return expected.length === given.length && crypto.timingSafeEqual(expected, given);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Adds open and click tracking to an email.
+ *
+ * Does nothing unless BACKEND_URL is a public https address: a tracking link to
+ * localhost would be a broken link for the person who receives the email.
+ */
+export function addTracking(html: string, campaignId?: string, userId?: string, rowIndex?: number): string {
+  const base = (process.env.BACKEND_URL || '').replace(/\/+$/, '');
+  const isPublic = /^https:\/\//i.test(base) && !/localhost|127\.0\.0\.1/i.test(base);
+  if (!isPublic || !campaignId || !userId || rowIndex === undefined) return html;
+  try {
+    const token = generateTrackingId(campaignId, userId, rowIndex);
+    const linked = html.replace(/(<a\b[^>]*?\bhref=["'])(https?:\/\/[^"']+)(["'])/gi, (_whole, before, href, after) => {
+      const url = href.replace(/&amp;/g, '&');
+      return `${before}${base}/api/track/click/${token}?url=${encodeURIComponent(url)}&amp;s=${signUrl(token, url)}${after}`;
+    });
+    return `${linked}<img src="${base}/api/track/open/${token}" width="1" height="1" style="display:none;" alt="" />`;
+  } catch (err: any) {
+    logger.warn(`[Tracking] Not added: ${err.message}`);
+    return html;
+  }
+}

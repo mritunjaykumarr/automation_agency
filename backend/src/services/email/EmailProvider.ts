@@ -28,6 +28,9 @@ export interface SendEmailOptions {
   htmlBody: string;
   fromName?: string | undefined;
   replyTo?: string | undefined;
+  /** Set both to answer inside an existing conversation. */
+  threadId?: string | undefined;
+  inReplyTo?: string | undefined;
 }
 
 export interface SendEmailResult {

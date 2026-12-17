@@ -4,8 +4,13 @@ import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '../store/authStore';
 import { motion } from 'framer-motion';
-import { Play, BarChart3, LogOut, Sparkles, Database, Shield, ShieldCheck, Loader2, StopCircle, Clock, Pause, RefreshCw, Globe, Search, Layers, FileSpreadsheet, FileText, MessageSquare, Settings2, LayoutDashboard, CheckCircle2, AlertTriangle, Copy, X, MapPin, Terminal, Zap, ArrowUpRight, Mail, Activity, Download } from 'lucide-react';
+import { Play, BarChart3, LogOut, Sparkles, Database, Shield, ShieldCheck, Loader2, StopCircle, Clock, Pause, RefreshCw, Globe, Search, Layers, FileSpreadsheet, FileText, Settings2, LayoutDashboard, CheckCircle2, AlertTriangle, Copy, X, MapPin, Terminal, Zap, ArrowUpRight, Mail, Activity, Download } from 'lucide-react';
 import { socket } from '../lib/socket';
+import { BACKEND_URL } from '../lib/api';
+import { MyLeads } from '../components/MyLeads';
+import { Analytics } from '../components/Analytics';
+import { SettingsTab } from '../components/SettingsTab';
+import { SetupChecklist } from '../components/SetupChecklist';
 import { CollectedData } from '../components/CollectedData';
 import { CountryFlag } from '../components/CountryFlag';
 import { TestModeTab } from '../components/TestModeTab';
@@ -46,6 +51,9 @@ interface ScraperState {
   failedWebsites?: number;
   campaignId?: string;
   spreadsheetId?: string;
+  maxLeads?: number;
+  alreadyKnownLeads?: number;
+  message?: string;
 }
 
 interface RawEmailRecord {
@@ -60,7 +68,6 @@ interface RawEmailRecord {
 }
 
 
-const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000';
 
 export default function Home() {
   const router = useRouter();
@@ -91,13 +98,16 @@ export default function Home() {
 
   const [triggerLoading, setTriggerLoading] = useState(false);
   const [scraperError, setScraperError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'scraper' | 'campaigns' | 'test-mode'>('scraper');
+  const [activeTab, setActiveTab] = useState<'scraper' | 'leads' | 'campaigns' | 'analytics' | 'settings' | 'test-mode'>('scraper');
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [showRegionModal, setShowRegionModal] = useState(false);
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set(['United Kingdom', 'United States', 'Canada']));
   const [selectedServices, setSelectedServices] = useState<Set<string>>(new Set());
   const [autoRecommend, setAutoRecommend] = useState<boolean>(true);
   const [researchDepth, setResearchDepth] = useState<'standard' | 'deep'>('standard');
+  const [maxLeads, setMaxLeads] = useState(50);
+  const [continueToEmail, setContinueToEmail] = useState(false);
+  const [warning, setWarning] = useState<string | null>(null);
   const [keywordsInput, setKeywordsInput] = useState<string>('Toy Store, Dentist, Plumber');
   const [logs, setLogs] = useState<string[]>([]);
   const logsEndRef = useRef<HTMLDivElement>(null);
@@ -117,15 +127,18 @@ export default function Home() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarActiveTab, setSidebarActiveTab] = useState('dashboard');
 
+  // Email records are stored under the sheet ID, or the run ID when there is no sheet.
+  const resultsId = scraper.spreadsheetId || scraper.campaignId || '';
+
   const applyEmailFilter = (status: EmailFilterKey) => {
     setEmailRecordFilter(status);
     setEmailRecordPage(1);
   };
   const loadEmailRecords = async (page: number, status: typeof emailRecordFilter, search: string) => {
-    if (!session?.access_token || !scraper.spreadsheetId) return;
+    if (!session?.access_token || !resultsId) return;
     try {
       const params = new URLSearchParams({
-        campaignId: scraper.spreadsheetId || '',
+        campaignId: resultsId,
         status,
         search,
         page: String(page),
@@ -190,7 +203,7 @@ export default function Home() {
   };
 
   useEffect(() => {
-    if (!session?.access_token || !scraper.spreadsheetId) {
+    if (!session?.access_token || !resultsId) {
       setEmailRecords([]);
       setEmailRecordTotal(0);
       setEmailStats({ raw: 0, valid: 0, invalid: 0, duplicate: 0, withoutEmail: 0 });
@@ -202,7 +215,7 @@ export default function Home() {
     const timer = window.setTimeout(async () => {
       try {
         const params = new URLSearchParams({
-          campaignId: scraper.spreadsheetId || '',
+          campaignId: resultsId,
           status: emailRecordFilter,
           search: emailRecordSearch,
           page: String(emailRecordPage),
@@ -231,7 +244,7 @@ export default function Home() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [session?.access_token, scraper.spreadsheetId, emailRecordFilter, emailRecordSearch, emailRecordPage, scraper.rawEmailsFound]);
+  }, [session?.access_token, resultsId, emailRecordFilter, emailRecordSearch, emailRecordPage, scraper.rawEmailsFound]);
 
   useEffect(() => {
     if (scraper.status === 'running' && workflowStartedAt === null) {
@@ -265,51 +278,35 @@ export default function Home() {
   // Sync scraper state on mount and join socket room
   useEffect(() => {
     if (session?.user?.id) {
-      socket.connect();
-      socket.emit('join-room', session.user.id);
-
-      socket.on('scraper:progress', (data: ScraperState) => {
+      const onProgress = (data: ScraperState) => {
         setScraper((prev) => ({ ...prev, ...data }));
-        if (data.status === 'failed' || data.status === 'quota_exceeded') {
-          setTriggerLoading(false);
-          if (data.status === 'quota_exceeded') {
-            setScraperError('Search API quota exceeded. Please check your Serper/Google balance.');
-          }
-        }
-      });
-
-      socket.on('scraper:log', (msg: string) => {
-        setLogs((prev) => [...prev, msg].slice(-200)); // keep last 200 logs
-      });
-
-      socket.on('scraper:complete', (data: { leadsCount: number, googleSheetUrl?: string }) => {
-        setScraper(prev => ({
-          ...prev,
-          status: 'completed',
-          googleSheetUrl: data.googleSheetUrl
-        }));
-      });
-
-      socket.on('email:sent', () => {
-        setScraper(prev => ({ ...prev, emailsSent: prev.emailsSent + 1 }));
-      });
-
-      socket.on('lead:replied', () => {
-        setScraper(prev => ({ ...prev, emailsReplied: prev.emailsReplied + 1 }));
-      });
-
-      socket.on('lead:meeting_booked', () => {
-        setScraper(prev => ({ ...prev, meetingsBooked: prev.meetingsBooked + 1 }));
-      });
-
-      socket.on('scraper:error', (data: { message: string }) => {
-        setScraperError(data.message);
-        setScraper(prev => ({ ...prev, status: 'failed' }));
-      });
-
-      socket.on('auth:google_reconnect_required', (data: { message: string }) => {
+        if (data.status === 'failed' || data.status === 'quota_exceeded') setTriggerLoading(false);
+      };
+      // Keep the last 200 lines
+      const onLog = (msg: string) => setLogs((prev) => [...prev, msg].slice(-200));
+      const onComplete = (data: { leadsCount: number; googleSheetUrl?: string }) =>
+        setScraper((prev) => ({ ...prev, status: 'completed', googleSheetUrl: data.googleSheetUrl }));
+      const onSent = () => setScraper((prev) => ({ ...prev, emailsSent: (prev.emailsSent || 0) + 1 }));
+      const onReplied = () => setScraper((prev) => ({ ...prev, emailsReplied: (prev.emailsReplied || 0) + 1 }));
+      const onBooked = () => setScraper((prev) => ({ ...prev, meetingsBooked: (prev.meetingsBooked || 0) + 1 }));
+      const onError = (data: { message: string }) => setScraperError(data.message);
+      const onWarning = (data: { message: string }) => setWarning(data.message);
+      const onReconnect = (data: { message: string }) =>
         setGoogleReconnect({ message: data?.message || 'Your Google connection expired. Please reconnect.' });
-      });
+
+      const listeners = {
+        'scraper:progress': onProgress,
+        'scraper:log': onLog,
+        'scraper:complete': onComplete,
+        'scraper:error': onError,
+        'scraper:warning': onWarning,
+        'email:sent': onSent,
+        'lead:replied': onReplied,
+        'lead:meeting_booked': onBooked,
+        'auth:google_reconnect_required': onReconnect,
+      };
+      for (const [event, listener] of Object.entries(listeners)) socket.on(event, listener);
+      socket.connect();
 
       const fetchStatus = async () => {
         try {
@@ -320,7 +317,7 @@ export default function Home() {
           });
           if (res.ok) {
             const data = await res.json();
-            setScraper(data);
+            setScraper((prev) => ({ ...prev, ...data }));
           }
         } catch (err) {
           console.error('Failed to fetch scraper status:', err);
@@ -328,16 +325,15 @@ export default function Home() {
       };
 
       fetchStatus();
-    }
 
-    return () => {
-      socket.off('scraper:progress');
-      socket.off('scraper:complete');
-      socket.off('scraper:error');
-      socket.off('auth:google_reconnect_required');
-      socket.disconnect();
-    };
-  }, [session, isLoading, router]);
+      // Only this page's own listeners are removed. Leaving some behind counted
+      // every log line and email twice after the hourly session refresh.
+      return () => {
+        for (const [event, listener] of Object.entries(listeners)) socket.off(event, listener);
+        socket.disconnect();
+      };
+    }
+  }, [session]);
 
   if (isLoading) {
     return (
@@ -359,9 +355,14 @@ export default function Home() {
         },
         body: body ? JSON.stringify(body) : undefined
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setScraperError(data.error || 'The server could not do this. Please try again.');
+      }
       return res.ok;
     } catch (err) {
       console.error(`Failed to send action ${endpoint}:`, err);
+      setScraperError(`The backend at ${BACKEND_URL} cannot be reached. Check that it is running.`);
       return false;
     }
   };
@@ -407,16 +408,16 @@ export default function Home() {
     const countries = Array.from(selectedRegions);
     const services = Array.from(selectedServices);
 
-    const ok = await sendAction('start', {
+    setWarning(null);
+    await sendAction('start', {
       keywords,
       countries,
+      maxLeads,
+      automationMode: continueToEmail ? 'automatic' : 'manual',
       selectedServices: services,
       autoRecommend: autoRecommend || services.length === 0,
       researchDepth,
     });
-    if (ok) {
-      setScraper(prev => ({ ...prev, status: 'running' }));
-    }
     setTriggerLoading(false);
   };
 
@@ -430,11 +431,16 @@ export default function Home() {
     setElapsedSeconds(0);
     const keywords = keywordsInput.split(',').map(k => k.trim()).filter(Boolean);
     const countries = Array.from(selectedRegions);
-    
-    const ok = await sendAction('restart', { keywords, countries });
-    if (ok) {
-      setScraper(prev => ({ ...prev, status: 'running', googleSheetUrl: undefined }));
-    }
+    setScraperError(null);
+    await sendAction('restart', {
+      keywords,
+      countries,
+      maxLeads,
+      automationMode: continueToEmail ? 'automatic' : 'manual',
+      selectedServices: Array.from(selectedServices),
+      autoRecommend: autoRecommend || selectedServices.size === 0,
+      researchDepth,
+    });
     setTriggerLoading(false);
   };
 
@@ -514,7 +520,7 @@ export default function Home() {
           </div>
 
           <button
-            onClick={() => setActiveTab('test-mode')}
+            onClick={() => { setActiveTab('test-mode'); setSidebarActiveTab('test-mode'); }}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl border text-xs font-semibold transition-all shadow-sm cursor-pointer active:scale-95 ${
               activeTab === 'test-mode'
                 ? 'bg-violet-600 text-white border-violet-500 shadow-[0_0_12px_rgba(124,58,237,0.4)]'
@@ -563,11 +569,11 @@ export default function Home() {
             {[
               { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, tab: 'scraper' as const },
               { id: 'lead-discovery', label: 'Lead Discovery', icon: Search, tab: 'scraper' as const },
+              { id: 'my-leads', label: 'My Leads', icon: Mail, tab: 'leads' as const },
               { id: 'campaigns', label: 'Campaigns', icon: FileText, tab: 'campaigns' as const },
-              { id: 'templates', label: 'Templates', icon: MessageSquare, tab: 'campaigns' as const },
-              { id: 'integrations', label: 'Integrations', icon: Database, tab: 'campaigns' as const },
-              { id: 'analytics', label: 'Analytics', icon: BarChart3, tab: 'scraper' as const },
-              { id: 'settings', label: 'Settings', icon: Settings2, tab: 'test-mode' as const },
+              { id: 'analytics', label: 'Analytics', icon: BarChart3, tab: 'analytics' as const },
+              { id: 'settings', label: 'Settings', icon: Settings2, tab: 'settings' as const },
+              { id: 'test-mode', label: 'Test Mode', icon: Zap, tab: 'test-mode' as const },
             ].map((item) => (
               <button
                 key={item.id}
@@ -617,7 +623,7 @@ export default function Home() {
         >
           <div className="space-y-1">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold tracking-wider text-violet-400 bg-violet-500/10 border border-violet-500/20 uppercase">
-              <Sparkles className="h-3 w-3" /> Advanced Dork Search Engine Active
+              <Sparkles className="h-3 w-3" /> Lead search
             </span>
             <h1 className="text-2xl font-extrabold tracking-tight text-white">
               Lead Discovery Hub
@@ -625,12 +631,18 @@ export default function Home() {
           </div>
 
           <div className="flex justify-start lg:justify-end">
-            <div className="flex bg-zinc-900/60 border border-zinc-800 p-1 rounded-xl">
+            <div className="flex max-w-full overflow-x-auto whitespace-nowrap bg-zinc-900/60 border border-zinc-800 p-1 rounded-xl">
               <button
                 onClick={() => { setActiveTab('scraper'); setSidebarActiveTab('lead-discovery'); }}
                 className={`px-6 py-2 text-sm font-bold rounded-lg transition-all ${activeTab === 'scraper' ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(124,58,237,0.3)]' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
               >
                 New Discovery
+              </button>
+              <button
+                onClick={() => { setActiveTab('leads'); setSidebarActiveTab('my-leads'); }}
+                className={`px-6 py-2 text-sm font-bold rounded-lg transition-all ${activeTab === 'leads' ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(124,58,237,0.3)]' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
+              >
+                My Leads
               </button>
               <button
                 onClick={() => { setActiveTab('campaigns'); setSidebarActiveTab('campaigns'); }}
@@ -639,7 +651,19 @@ export default function Home() {
                 Collected Data
               </button>
               <button
-                onClick={() => { setActiveTab('test-mode'); setSidebarActiveTab('settings'); }}
+                onClick={() => { setActiveTab('analytics'); setSidebarActiveTab('analytics'); }}
+                className={`px-6 py-2 text-sm font-bold rounded-lg transition-all ${activeTab === 'analytics' ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(124,58,237,0.3)]' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
+              >
+                Analytics
+              </button>
+              <button
+                onClick={() => { setActiveTab('settings'); setSidebarActiveTab('settings'); }}
+                className={`px-6 py-2 text-sm font-bold rounded-lg transition-all md:hidden ${activeTab === 'settings' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
+              >
+                Settings
+              </button>
+              <button
+                onClick={() => { setActiveTab('test-mode'); setSidebarActiveTab('test-mode'); }}
                 className={`px-6 py-2 text-sm font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeTab === 'test-mode' ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(124,58,237,0.3)]' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
               >
                 <Zap className="h-4 w-4" />
@@ -649,8 +673,21 @@ export default function Home() {
           </div>
         </motion.div>
 
+        {activeTab !== 'settings' && <SetupChecklist />}
+        {warning && (
+          <div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">{warning}</div>
+        )}
+
         {activeTab === 'scraper' ? (
           <>
+            {scraper.message && (scraper.status === 'completed' || scraper.status === 'idle') && (
+              <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3">
+                <span className="text-sm text-emerald-100">{scraper.message}</span>
+                <button type="button" onClick={() => { setActiveTab('leads'); setSidebarActiveTab('my-leads'); }} className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 cursor-pointer">
+                  View my leads
+                </button>
+              </div>
+            )}
             <section className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2.5">
               {[
                 { label: 'Workflow', value: scraper.status === 'running' ? 'RUNNING' : scraper.status.toUpperCase(), detail: scraper.status === 'running' ? 'Discovery active' : 'System ready', icon: Activity, color: scraper.status === 'running' ? 'text-amber-300' : 'text-emerald-300' },
@@ -700,7 +737,7 @@ export default function Home() {
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white">Input & configuration</h3>
-                  <span className="text-[10px] text-zinc-500 font-mono">Dork Generation Setup</span>
+                  <span className="text-[10px] text-zinc-500 font-mono">What to look for and where</span>
                 </div>
               </div>
 
@@ -781,7 +818,7 @@ export default function Home() {
                   </>
                 )}
 
-                {(scraper.status === 'idle' || scraper.status === 'completed' || scraper.status === 'failed') && (
+                {(scraper.status === 'idle' || scraper.status === 'completed' || scraper.status === 'failed' || scraper.status === 'quota_exceeded') && (
                   <button
                     onClick={startWorkflow}
                     disabled={triggerLoading}
@@ -792,7 +829,7 @@ export default function Home() {
                     ) : (
                       <Play className="h-3.5 w-3.5" />
                     )}
-                    Start Workflow
+                    Find leads
                   </button>
                 )}
 
@@ -858,7 +895,7 @@ export default function Home() {
                 <div className="flex items-start gap-3 p-4 bg-red-950/40 border border-red-900/30 rounded-xl">
                   <AlertTriangle className="h-4 w-4 text-red-400 mt-0.5 flex-shrink-0" />
                   <div>
-                    <span className="text-xs font-bold text-red-300 block">Scraping Failed</span>
+                    <span className="text-xs font-bold text-red-300 block">Something needs attention</span>
                     <span className="text-[11px] text-red-400/80 mt-0.5 block">{scraperError}</span>
                   </div>
                 </div>
@@ -1184,7 +1221,7 @@ export default function Home() {
               </thead>
               <tbody className="divide-y divide-zinc-800/50">
                 {emailRecords.length === 0 ? (
-                  <tr><td colSpan={6} className="px-5 py-10 text-center text-zinc-600">{scraper.spreadsheetId ? 'No email records match this view.' : 'Start a workflow to populate email intelligence.'}</td></tr>
+                  <tr><td colSpan={6} className="px-5 py-10 text-center text-zinc-600">{resultsId ? 'No email records match this view.' : 'Start a search to see the email addresses it finds.'}</td></tr>
                 ) : emailRecords.map((record) => {
                   const statusStyle = record.validation_status === 'valid'
                     ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/20'
@@ -1290,8 +1327,14 @@ export default function Home() {
           </div>}
         </motion.div>
           </>
+        ) : activeTab === 'leads' ? (
+          <MyLeads onStart={() => { setActiveTab('scraper'); setSidebarActiveTab('lead-discovery'); setShowRegionModal(true); }} />
         ) : activeTab === 'campaigns' ? (
           <CollectedData />
+        ) : activeTab === 'analytics' ? (
+          <Analytics onStart={() => { setActiveTab('scraper'); setSidebarActiveTab('lead-discovery'); setShowRegionModal(true); }} />
+        ) : activeTab === 'settings' ? (
+          <SettingsTab />
         ) : (
           <TestModeTab session={session} />
         )}
@@ -1336,11 +1379,63 @@ export default function Home() {
               <div className="inline-flex items-center justify-center p-3 rounded-xl bg-violet-500/10 border border-violet-500/20 mb-3">
                 <Globe className="h-6 w-6 text-violet-400" />
               </div>
-              <h3 className="text-xl font-bold text-white">Start Workflow</h3>
-              <p className="text-xs text-zinc-500 mt-1">Choose regions and the services to focus outreach on</p>
+              <h3 className="text-xl font-bold text-white">Find leads</h3>
+              <p className="text-xs text-zinc-500 mt-1">Choose what to look for and where</p>
+            </div>
+
+            <div className="mb-6 space-y-4">
+              <div>
+                <label htmlFor="run-keywords" className="mb-1.5 block text-sm font-bold text-white">Business types</label>
+                <input
+                  id="run-keywords"
+                  value={keywordsInput}
+                  onChange={(e) => setKeywordsInput(e.target.value)}
+                  placeholder="Dentist, Plumber"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950/80 px-3 py-2.5 text-sm text-white outline-none focus:border-violet-500/60"
+                />
+                <p className="mt-1.5 text-xs text-zinc-500">Separate with commas. To target one city, write it out: dentist in Leeds.</p>
+              </div>
+              <div>
+                <span className="mb-1.5 block text-sm font-bold text-white">How many leads?</span>
+                <div className="grid grid-cols-4 gap-2">
+                  {[25, 50, 100, 250].map((amount) => (
+                    <button
+                      key={amount}
+                      type="button"
+                      aria-pressed={maxLeads === amount}
+                      onClick={() => setMaxLeads(amount)}
+                      className={`rounded-lg border-2 py-2 text-sm font-semibold cursor-pointer ${maxLeads === amount ? 'border-violet-500/60 bg-violet-500/10 text-white' : 'border-zinc-800 bg-zinc-950/40 text-zinc-400 hover:border-zinc-700'}`}
+                    >
+                      {amount}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-xs text-zinc-500">The search stops at this number. More leads use more search credits.</p>
+              </div>
+              <div>
+                <span className="mb-1.5 block text-sm font-bold text-white">After the leads are found</span>
+                <div className="space-y-2">
+                  {[
+                    { value: false, title: 'Only save the leads', text: 'You decide later who gets an email.' },
+                    { value: true, title: 'Write and send emails', text: 'AI writes the emails and sends them from your Gmail, up to your daily limit.' },
+                  ].map((option) => (
+                    <button
+                      key={option.title}
+                      type="button"
+                      aria-pressed={continueToEmail === option.value}
+                      onClick={() => setContinueToEmail(option.value)}
+                      className={`w-full rounded-lg border-2 px-3 py-2.5 text-left cursor-pointer ${continueToEmail === option.value ? 'border-violet-500/60 bg-violet-500/10' : 'border-zinc-800 bg-zinc-950/40 hover:border-zinc-700'}`}
+                    >
+                      <span className="block text-sm font-semibold text-white">{option.title}</span>
+                      <span className="block text-xs text-zinc-400">{option.text}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Region Cards */}
+            <h4 className="mb-2 text-sm font-bold text-white">Countries</h4>
             <div className="space-y-3 mb-6">
               {REGIONS.map(region => {
                 const isSelected = selectedRegions.has(region.key);
@@ -1462,7 +1557,7 @@ export default function Home() {
               </button>
               <button
                 onClick={confirmAndStartWorkflow}
-                disabled={selectedRegions.size === 0 || triggerLoading}
+                disabled={selectedRegions.size === 0 || !keywordsInput.trim() || triggerLoading}
                 className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold bg-violet-600 hover:bg-violet-500 text-white rounded-xl cursor-pointer shadow-lg transition-all disabled:opacity-50"
               >
                 {triggerLoading ? (
@@ -1470,7 +1565,7 @@ export default function Home() {
                 ) : (
                   <Play className="h-3.5 w-3.5" />
                 )}
-                Start Scraping
+                Find leads
               </button>
             </div>
           </motion.div>

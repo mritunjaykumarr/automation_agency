@@ -12,6 +12,7 @@ import { AIWorker } from './workers/aiWorker';
 import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
 import { logger } from './utils/logger';
+import { supabase } from './services/supabase';
 
 dotenv.config();
 
@@ -20,6 +21,8 @@ import { validateEnv } from './utils/envValidator';
 validateEnv();
 
 const app = express();
+// Hosted behind a proxy (Render, Railway, Nginx...): use the visitor's real IP.
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 
 // Start Background Workers
@@ -106,20 +109,24 @@ const io = new Server(server, {
   },
 });
 
+// Live updates contain lead and email data, so the connection must prove who it
+// is. Before this, anyone could join any user's room just by sending an ID.
+io.use(async (socket, next) => {
+  try {
+    const token = socket.handshake.auth?.token;
+    if (!token) return next(new Error('unauthorized'));
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data.user) return next(new Error('unauthorized'));
+    socket.data.userId = data.user.id;
+    next();
+  } catch {
+    next(new Error('unauthorized'));
+  }
+});
+
 io.on('connection', (socket) => {
-  console.log('Client connected:', socket.id);
+  socket.join(socket.data.userId);
 
-  // Allow user to join a room associated with their user ID
-  socket.on('join-room', (userId) => {
-    if (userId) {
-      socket.join(userId);
-      console.log(`Socket ${socket.id} joined room: ${userId}`);
-    }
-  });
-
-  socket.on('disconnect', () => {
-    console.log('Client disconnected:', socket.id);
-  });
 });
 
 // Basic Health Check
@@ -131,6 +138,7 @@ app.get('/api/health', (req, res) => {
 import campaignRoutes from './routes/campaigns';
 import qaRoutes from './routes/qa';
 import testModeRoutes from './routes/testMode';
+import leadRoutes from './routes/leads';
 
 app.use('/api/auth', authRoutes);
 app.use('/api/scraper', scraperRoutes);
@@ -138,6 +146,7 @@ app.use('/api/track', trackingRoutes);
 app.use('/api/campaigns', campaignRoutes);
 app.use('/api/qa', qaRoutes);
 app.use('/api/test-mode', testModeRoutes);
+app.use('/api/leads', leadRoutes);
 
 const PORT = process.env.PORT || 5000;
 if (process.env.NODE_ENV !== 'test' && !process.env.SKIP_SERVER_LISTEN) {

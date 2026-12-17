@@ -32,9 +32,9 @@ import {
   X
 } from 'lucide-react';
 import { socket } from '../lib/socket';
+import { api, BACKEND_URL } from '../lib/api';
 import { ViewDataModal } from './ViewDataModal';
 
-const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000';
 
 export interface Campaign {
   id: string;
@@ -53,6 +53,7 @@ export interface Campaign {
   emails_sent: number;
   emails_blocked: number;
   emails_remaining: number;
+  needs_review?: number;
   replies_received: number;
   meetings_scheduled: number;
   meetings_requested?: number;
@@ -90,6 +91,7 @@ export function CollectedData() {
   const { session } = useAuthStore();
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [globalMode, setGlobalMode] = useState<'automatic' | 'manual'>('automatic');
 
   // Account Sending & Rate Guard Settings
@@ -113,7 +115,7 @@ export function CollectedData() {
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<SortOption>('date');
   const [selectedCampaignForData, setSelectedCampaignForData] = useState<Campaign | null>(null);
-  const [dataModalFilter, setDataModalFilter] = useState<'all' | 'blocked' | 'sent' | 'replies'>('all');
+  const [dataModalFilter, setDataModalFilter] = useState<'all' | 'blocked' | 'sent' | 'replies' | 'review'>('all');
   const [toast, setToast] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
 
   const showToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
@@ -149,18 +151,13 @@ export function CollectedData() {
 
   const fetchCampaigns = async () => {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/campaigns`, {
-        headers: { Authorization: `Bearer ${session?.access_token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setCampaigns(data);
-        if (data.length > 0 && data[0].automation_mode) {
-          setGlobalMode(data[0].automation_mode);
-        }
-      }
+      const data = await api<Campaign[]>('/api/campaigns', session?.access_token);
+      setCampaigns(data);
+      setLoadError(null);
+      if (data[0]?.automation_mode) setGlobalMode(data[0].automation_mode);
     } catch (err) {
-      console.error('Failed to fetch campaigns:', err);
+      // Shown to the user. This used to appear as "No campaigns found".
+      setLoadError((err as Error).message);
     } finally {
       setLoading(false);
     }
@@ -190,75 +187,49 @@ export function CollectedData() {
   }, [session]);
 
   useEffect(() => {
-    socket.on(
-      'campaign:progress',
-      (data: {
-        campaignId: string;
-        stage: string;
-        status: string;
-        total: number;
-        completed: number;
-        failed?: number;
-        blocked?: number;
-        reason?: string;
-        currentEmail?: string;
-      }) => {
-        setProgressData((prev) => ({
-          ...prev,
-          [data.campaignId]: data,
-        }));
-
-        if (data.status === 'Completed' || data.status === 'Failed' || data.status === 'blocked_limit') {
-          fetchCampaigns();
-          fetchSendingSettings();
-        }
-      }
-    );
-
-    socket.on(
-      'email:limit_reached',
-      (data: { campaignId: string; status: string; reason: string; sent: number; remaining: number }) => {
-        setProgressData((prev) => ({
-          ...prev,
-          [data.campaignId]: {
-            stage: 'Email Campaign',
-            status: 'blocked_limit',
-            total: data.sent + data.remaining,
-            completed: data.sent,
-            reason: data.reason,
-          },
-        }));
-        fetchCampaigns();
-        fetchSendingSettings();
-      }
-    );
-
-    socket.on('account:sending_config_updated', (data: SendingSettings) => {
-      setSendingSettings(data);
-    });
-
-    socket.on('email:sent', () => {
+    type Progress = {
+      campaignId: string; stage: string; status: string; total: number; completed: number;
+      failed?: number; blocked?: number; reason?: string; currentEmail?: string;
+    };
+    const refresh = () => {
       fetchCampaigns();
       fetchSendingSettings();
-    });
-
-    socket.on('lead:replied', () => {
-      fetchCampaigns();
-    });
-
-    socket.on('lead:meeting_booked', () => {
-      fetchCampaigns();
-    });
-
-    return () => {
-      socket.off('campaign:progress');
-      socket.off('email:limit_reached');
-      socket.off('account:sending_config_updated');
-      socket.off('email:sent');
-      socket.off('lead:replied');
-      socket.off('lead:meeting_booked');
     };
-  }, []);
+    const onProgress = (update: Progress) => {
+      // The server sends both "running" and "Running".
+      const status = update.status === 'blocked_limit' ? update.status : update.status.charAt(0).toUpperCase() + update.status.slice(1);
+      setProgressData((prev) => ({ ...prev, [update.campaignId]: { ...update, status } }));
+      if (['Completed', 'Failed', 'blocked_limit', 'Stopped', 'Paused'].includes(status)) refresh();
+    };
+    const onLimit = (data: { campaignId: string; reason: string; sent: number; remaining: number }) => {
+      setProgressData((prev) => ({
+        ...prev,
+        [data.campaignId]: {
+          stage: 'Email Campaign', status: 'blocked_limit', total: data.sent + data.remaining, completed: data.sent, reason: data.reason,
+        },
+      }));
+      refresh();
+    };
+    const onSettings = (data: SendingSettings) => setSendingSettings(data);
+
+    // Removed by reference: socket.off(name) alone also removed the dashboard's listeners.
+    socket.on('campaign:progress', onProgress);
+    socket.on('email:limit_reached', onLimit);
+    socket.on('account:sending_config_updated', onSettings);
+    socket.on('email:sent', refresh);
+    socket.on('lead:replied', fetchCampaigns);
+    socket.on('lead:meeting_booked', fetchCampaigns);
+    return () => {
+      socket.off('campaign:progress', onProgress);
+      socket.off('email:limit_reached', onLimit);
+      socket.off('account:sending_config_updated', onSettings);
+      socket.off('email:sent', refresh);
+      socket.off('lead:replied', fetchCampaigns);
+      socket.off('lead:meeting_booked', fetchCampaigns);
+    };
+    // Subscribed again when the session changes, so requests use the current token.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
 
   const saveSendingSettings = async () => {
     setSavingSettings(true);
@@ -482,6 +453,14 @@ export function CollectedData() {
     );
   }
 
+  const errorBox = loadError && (
+    <div role="alert" className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-900/40 bg-red-950/40 px-5 py-4">
+      <span className="flex items-center gap-2 text-sm text-red-200"><AlertTriangle className="h-4 w-4 shrink-0" />Your campaigns could not be loaded. {loadError}</span>
+      <button type="button" onClick={() => { if (campaigns.length === 0) setLoading(true); fetchCampaigns(); }} className="rounded-lg bg-red-900/60 px-4 py-1.5 text-xs font-bold text-white hover:bg-red-800 cursor-pointer">Try again</button>
+    </div>
+  );
+  if (errorBox && campaigns.length === 0) return errorBox;
+
   if (campaigns.length === 0) {
     return (
       <div className="p-16 text-center bg-zinc-900/20 rounded-2xl border border-zinc-800/80 mt-8">
@@ -498,6 +477,7 @@ export function CollectedData() {
 
   return (
     <div className="space-y-6 mt-6">
+      {errorBox}
       {/* Top Global Control & Safety Guard Dashboard */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Card 1: Pipeline Automation Switch */}
@@ -848,6 +828,18 @@ export function CollectedData() {
                 </div>
               </div>
 
+              {(c.needs_review || 0) > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-500/30 bg-violet-500/10 px-4 py-3">
+                  <span className="text-sm text-violet-100">{c.needs_review} emails need your review before they can be sent.</span>
+                  <button
+                    onClick={() => { setDataModalFilter('review'); setSelectedCampaignForData(c); }}
+                    className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-violet-500 cursor-pointer"
+                  >
+                    Review emails
+                  </button>
+                </div>
+              )}
+
               {/* Independent Pipeline Node Visualizer */}
               <div className="flex items-center gap-2 text-xs font-bold font-mono overflow-x-auto pb-1">
                 {pipelineNodes.map((node, i) => {
@@ -904,7 +896,7 @@ export function CollectedData() {
                 <div className="p-4 bg-zinc-950/80 rounded-xl border border-zinc-800 space-y-2">
                   <div className="flex justify-between items-center text-xs font-mono">
                     <span className="text-zinc-200 font-bold flex items-center gap-2">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-400" />
+                      {liveProg.status === 'Running' && <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-400" />}
                       Stage: {liveProg.stage} ({liveProg.status})
                     </span>
                     <span className="text-zinc-400">
@@ -918,6 +910,8 @@ export function CollectedData() {
                       style={{ width: `${progPct}%` }}
                     />
                   </div>
+
+                  {liveProg.reason && <p className="text-xs text-amber-200">{liveProg.reason}</p>}
 
                   {liveProg.currentEmail && (
                     <span className="text-[10px] text-zinc-500 font-mono block truncate">

@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAuthStore } from '../store/authStore';
+import { BACKEND_URL } from '../lib/api';
+import { EmailReview } from './EmailReview';
 import { CountryFlag } from './CountryFlag';
 import {
   X,
@@ -46,7 +48,7 @@ interface ViewDataModalProps {
   campaignId: string;
   campaignName: string;
   spreadsheetUrl?: string;
-  initialFilter?: 'all' | 'blocked' | 'sent' | 'replies';
+  initialFilter?: 'all' | 'blocked' | 'sent' | 'replies' | 'review';
   onClose: () => void;
 }
 
@@ -61,19 +63,19 @@ export function ViewDataModal({
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'blocked' | 'sent' | 'replies'>(initialFilter);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'blocked' | 'sent' | 'replies' | 'review'>(initialFilter);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
-  const [stats, setStats] = useState<{ total: number; replies: number; sent: number; blocked: number }>({
+  const [stats, setStats] = useState<{ total: number; replies: number; sent: number; blocked: number; review?: number }>({
     total: 0,
     replies: 0,
     sent: 0,
     blocked: 0,
   });
+  const [reviewLead, setReviewLead] = useState<Lead | null>(null);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
 
-const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:5000';
 
   const fetchLeads = async (pageNumber: number, searchQuery: string, filterMode: string) => {
     setLoading(true);
@@ -226,6 +228,19 @@ const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:500
                 }`}
             >
               Blocked / Pending ({stats.blocked})
+            </button>
+
+            <button
+              onClick={() => {
+                setStatusFilter('review');
+                setPage(1);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${statusFilter === 'review'
+                  ? 'bg-violet-950/80 text-violet-200 border border-violet-600/50'
+                  : 'bg-zinc-900/60 text-zinc-400 hover:text-violet-300 border border-transparent'
+                }`}
+            >
+              Needs review ({stats.review ?? 0})
             </button>
           </div>
         </div>
@@ -387,6 +402,15 @@ const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:500
                               {lead.email_status || 'Pending'}
                             </span>
                           </div>
+                          {lead.email_status !== 'Sent' && ['Ready', 'Manual Review'].includes(lead.email_generation_status || '') && lead.sheet_row_index && (
+                            <button
+                              type="button"
+                              onClick={() => setReviewLead(lead)}
+                              className="w-fit rounded bg-violet-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-violet-500 cursor-pointer"
+                            >
+                              {lead.email_generation_status === 'Ready' ? 'View or edit email' : 'Review email'}
+                            </button>
+                          )}
                           {lead.generated_email_subject && (
                             <div
                               className="text-[10px] text-zinc-500 truncate max-w-[160px] mt-0.5"
@@ -438,7 +462,7 @@ const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:500
                                   className={`italic text-zinc-200 text-[11px] leading-relaxed ${isExpanded ? '' : 'line-clamp-2'
                                     }`}
                                 >
-                                  "{lead.conversation_status}"
+                                  &ldquo;{lead.conversation_status}&rdquo;
                                 </p>
                               </div>
                             ) : (
@@ -529,6 +553,17 @@ const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:500
           </div>
         </div>
       </div>
+      {reviewLead && (
+        <EmailReview
+          campaignId={campaignId}
+          lead={reviewLead}
+          onClose={() => setReviewLead(null)}
+          onApproved={() => {
+            setReviewLead(null);
+            fetchLeads(page, search, statusFilter);
+          }}
+        />
+      )}
     </div>
   );
 }

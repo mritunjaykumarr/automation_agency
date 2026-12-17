@@ -1,90 +1,91 @@
+# Installation
 
-# Installation Guide
+## What you need
 
-Follow these steps to set up the AI Automation Agency project locally.
+| Service | Needed for | Where |
+| --- | --- | --- |
+| Node.js 20 or newer | everything | nodejs.org |
+| Supabase project | sign-in, saving leads | supabase.com |
+| Serper key | finding leads | serper.dev |
+| Google Cloud OAuth client | sign-in, Sheets, Gmail | console.cloud.google.com |
+| Groq key | writing emails | console.groq.com |
+| Calendly token | meetings (optional) | calendly.com |
 
-## Prerequisites
-- Node.js (v18+)
-- Docker & Docker Compose
-- Groq API Key
-- Supabase Project
-- Google Cloud Console Project (with Gmail and Sheets APIs enabled)
-- Calendly Developer Account
+n8n and Docker are optional. Without `N8N_WEBHOOK_URL`, emails go directly through Gmail.
 
-## 1. Clone & Setup Project
-Clone the repository and install dependencies for all services.
+## 1. Database
 
-### Frontend
+1. Open your project in Supabase and go to **SQL Editor**.
+2. Paste the whole of [`supabase/setup.sql`](./supabase/setup.sql) and press **Run**.
+
+This one file is enough for new and existing projects, and can be run again safely.
+
+## 2. Google sign-in
+
+1. In Google Cloud, enable the **Gmail**, **Google Sheets** and **Google Drive** APIs.
+2. Create an OAuth client of type *Web application*. Add this redirect address:
+   `https://YOUR-PROJECT-ID.supabase.co/auth/v1/callback`
+3. While the app is in *Testing* mode, add your own address under **Test users**. Google ends
+   the connection after 7 days in this mode, so you will have to sign in again.
+4. In Supabase, open **Authentication > Providers > Google** and enter the client ID and secret.
+5. In Supabase, open **Authentication > URL Configuration** and add
+   `http://localhost:3000/auth/callback` to the redirect URLs.
+
+The backend must use the **same** Google client ID and secret as Supabase. With a different
+pair, access stops working after one hour.
+
+## 3. Settings
+
 ```bash
-cd frontend
-npm install
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env.local
 ```
 
-### Backend
+Fill in both files. The name, agency, website and phone shown in your emails are set in the
+dashboard under **Settings**. The `TENANT_...` values are only the defaults. Never commit these two files.
+
+## 4. Install and start
+
 ```bash
-cd backend
-npm install
+npm install                     # commit checks, in the main folder
+cd backend && npm install
+npm run setup:browser           # optional: reads websites that need a browser
+npm run dev                     # http://localhost:5000
 ```
 
-## 2. Environment Variables
+In a second terminal:
 
-### Frontend (`frontend/.env.local`)
-Copy `frontend/.env.example` to `.env.local` and configure these browser-safe values:
-```env
-NEXT_PUBLIC_SUPABASE_URL=your_supabase_url
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
-NEXT_PUBLIC_GOOGLE_CLIENT_ID=your_google_client_id
-NEXT_PUBLIC_BACKEND_URL=http://localhost:5000
-NEXT_PUBLIC_API_URL=http://localhost:5000
-```
-
-`NEXT_PUBLIC_SUPABASE_ANON_KEY` is intended for browser use; the Supabase project must enforce Row Level Security.
-
-### Backend (`backend/.env`)
-Copy `backend/.env.example` to `.env` and configure your server-only secrets:
-```env
-PORT=5000
-GROQ_API_KEY=your_groq_api_key
-CALENDLY_API_TOKEN=your_calendly_token
-GOOGLE_CLIENT_ID=your_google_client_id
-GOOGLE_CLIENT_SECRET=your_google_client_secret
-SUPABASE_URL=your_supabase_url
-SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
-SERPER_API_KEY=your_serper_api_key
-GOOGLE_CSE_ID=your_google_custom_search_engine_id
-N8N_WEBHOOK_URL=http://localhost:5678/webhook/your-webhook-id
-DAILY_EMAIL_LIMIT=5
-EMAIL_SEND_DELAY_SECONDS=30
-BACKEND_URL=http://localhost:5000
-```
-
-Never commit `backend/.env`, `frontend/.env.local`, OAuth refresh tokens, service-role keys, or provider API keys. The values previously present in this workspace were removed and must be regenerated from the providers; they cannot be safely restored.
-
-## 3. Running Services
-
-### Start Frontend (Development)
 ```bash
-cd frontend
-npm run dev
+cd frontend && npm install
+npm run dev                     # http://localhost:3000
 ```
-Runs on `http://localhost:3000`
 
-### Start Backend (Development)
+Sign in with Google. If something is missing, the dashboard shows **Finish the setup** with
+the exact step.
+
+## 5. Get your first leads
+
+1. Press **Find leads**, enter business types such as `Dentist, Plumber`, choose 25 leads.
+2. Keep **Only save the leads** selected.
+3. Open **My Leads** to filter, search and export them as a CSV file.
+
+To email them, open **Campaigns** and run *AI Analysis*, *Generate Emails* and *Run Email
+Campaign*. Emails the quality check is unsure about wait under **Review emails**.
+
+## Tests
+
 ```bash
-cd backend
-npm run dev
+cd backend && npm test
 ```
-Runs on `http://localhost:5000`
 
-### Start n8n Automation Engine
-Using Docker Compose at the root of the project:
-```bash
-docker-compose up -d
-```
-n8n runs on `http://localhost:5678`
+The tests simulate every outside service. They need no keys and cannot send email.
 
-## 4. Supabase Setup
-- Initialize your local Supabase database or connect to your cloud project.
-- Apply the migrations from `/supabase/migrations`, including
-  `20260821_add_lead_contact_phone.sql`, before starting the backend.
+## Going live
 
+- Backend: `npm run build`, then `npm start`. Set `NODE_ENV=production`, `FRONTEND_URL`,
+  `BACKEND_URL` (public https address) and `TRACKING_SECRET`.
+- Deploy the backend and the frontend together. Vercel only hosts the frontend; the backend
+  needs a server that keeps running (for example Render or Railway).
+- Run **one** copy of the backend. Running searches and send queues are kept in memory.
+- Frontend: set `NEXT_PUBLIC_BACKEND_URL` to the backend's public address before building.
+- Open and click tracking is only added to emails when `BACKEND_URL` is a public https address.
