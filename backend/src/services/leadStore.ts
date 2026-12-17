@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { logger } from '../utils/logger';
+import { displayName } from './scraperExtraction';
 
 /**
  * Durable storage for discovered leads (Supabase `leads` table).
@@ -123,10 +124,15 @@ export interface LeadFilter {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function applyFilter(query: any, filter: LeadFilter): any {
+  // Removed leads stay stored, so a later run does not find them again.
+  query = query.or('status.is.null,status.neq.Removed');
   if (filter.campaignId) query = query.or(`campaign_id.eq.${cleanTerm(filter.campaignId)},spreadsheet_id.eq.${cleanTerm(filter.campaignId)}`);
   if (filter.type === 'email') query = query.not('email', 'is', null);
   else if (filter.type === 'phone') query = query.not('contact_phone', 'is', null);
   else if (filter.type === 'no_website') query = query.is('website', null);
+  else if (filter.type === 'ready') query = query.eq('email_generation_status', 'Ready').or('email_status.is.null,email_status.in.(Pending,Blocked)');
+  else if (filter.type === 'review') query = query.eq('email_generation_status', 'Manual Review').or('email_status.is.null,email_status.in.(Pending,Blocked)');
+  else if (filter.type === 'sent') query = query.in('email_status', ['Sent', 'Bounced']);
   const term = cleanTerm(filter.search || '');
   if (term) {
     query = query.or(
@@ -147,7 +153,8 @@ export async function listLeads(userId: string, filter: LeadFilter, page: number
     supabase.from('leads').select('*', { count: 'exact' }).eq('user_id', userId), filter,
   ).order('created_at', { ascending: false }).order('id').range(from, from + limit - 1);
   if (error) throw new Error(error.message);
-  return { leads: data || [], total: count || 0 };
+  const leads = (data || []).map((lead: any) => ({ ...lead, business_name: displayName(lead.business_name, lead.website) || null }));
+  return { leads, total: count || 0 };
 }
 
 export async function countLeads(userId: string) {
@@ -158,8 +165,10 @@ export async function countLeads(userId: string) {
     if (error) throw new Error(error.message || 'Could not count leads');
     return n || 0;
   };
-  const [total, email, phone, noWebsite] = await Promise.all(['all', 'email', 'phone', 'no_website'].map(count));
-  return { total, email, phone, noWebsite };
+  const [total, email, phone, noWebsite, ready, review, sent] = await Promise.all(
+    ['all', 'email', 'phone', 'no_website', 'ready', 'review', 'sent'].map(count),
+  );
+  return { total, email, phone, noWebsite, ready, review, sent };
 }
 
 const CSV_COLUMNS: Array<[string, string]> = [
@@ -231,7 +240,7 @@ export async function leadStats(userId: string, timeZone: string) {
 
   for (let from = 0; ; from += 1000) {
     const { data, error } = await supabase
-      .from('leads').select('id, created_at, search_keyword, country, email').eq('user_id', userId).order('id').range(from, from + 999);
+      .from('leads').select('id, created_at, search_keyword, country, email').eq('user_id', userId).or('status.is.null,status.neq.Removed').order('id').range(from, from + 999);
     if (error) throw new Error(error.message);
     for (const row of data || []) {
       const key = day.format(new Date(row.created_at));
@@ -248,4 +257,39 @@ export async function leadStats(userId: string, timeZone: string) {
   const ranked = (group: Map<string, { total: number; email: number }>) =>
     [...group].map(([name, counts]) => ({ name, ...counts })).sort((a, b) => b.total - a.total).slice(0, 8);
   return { days: [...days].map(([date, total]) => ({ date, total })), keywords: ranked(keywords), countries: ranked(countries) };
+}
+
+/** The leads picked in My Leads, by ID or everything that matches a filter (at most 500). */
+export async function pickLeads(userId: string, ids: string[] | null, filter: LeadFilter): Promise<any[]> {
+  if (!ids) return (await listLeads(userId, filter, 1, 500)).leads;
+  const leads: any[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await supabase.from('leads').select('*').eq('user_id', userId).in('id', ids.slice(i, i + 100));
+    if (error) throw new Error(error.message);
+    leads.push(...(data || []));
+  }
+  return leads;
+}
+
+export async function removeLeads(userId: string, ids: string[]) {
+  for (let i = 0; i < ids.length; i += 100) {
+    const { error } = await supabase.from('leads').update({ status: 'Removed' }).eq('user_id', userId).in('id', ids.slice(i, i + 100));
+    if (error) throw new Error(error.message);
+  }
+}
+
+/** Copies the status from sheet rows to leads that were stored before status was kept. */
+export async function syncStatuses(userId: string, rows: any[]) {
+  const started = rows.filter((r) => r.email?.includes('@') && ['Completed', 'Failed'].includes(r.ai_analysis_status));
+  for (let i = 0; i < started.length; i += 10) {
+    await Promise.all(started.slice(i, i + 10).map((r) =>
+      supabase.from('leads').update({
+        ai_analysis_status: r.ai_analysis_status,
+        email_generation_status: r.email_generation_status,
+        email_status: r.email_status,
+        reply_status: r.reply_status,
+        meeting_status: r.meeting_status,
+        error_message: r.error_message || null,
+      }).eq('user_id', userId).eq('email', r.email.toLowerCase().trim())));
+  }
 }

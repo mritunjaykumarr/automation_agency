@@ -10,6 +10,7 @@ import { getSheetLeads, updateSheetRowColumns } from '../services/googleSheetsSe
 import { io } from '../index';
 import { logger } from '../utils/logger';
 import { pipelineOrchestrator } from '../services/pipelineOrchestrator';
+import { displayName } from '../services/scraperExtraction';
 
 interface JobControl {
   isPaused: boolean;
@@ -17,6 +18,16 @@ interface JobControl {
 }
 
 const activeJobs = new Map<string, JobControl>();
+
+/** Limits a step to the rows a user picked. The campaign's next step is then not started. */
+export interface StageSelection {
+  rows: Set<number>;
+  onLead?: () => void;
+}
+
+export function isAIStageActive(campaignId: string): boolean {
+  return activeJobs.has(`${campaignId}-analysis`) || activeJobs.has(`${campaignId}-generation`);
+}
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -49,7 +60,7 @@ export class AIWorker {
 /**
  * Runs AI Website Analysis for all pending leads in the selected campaign sheet
  */
-export async function runAIAnalysisForCampaign(campaignId: string, userId: string) {
+export async function runAIAnalysisForCampaign(campaignId: string, userId: string, selection?: StageSelection) {
   const controlKey = `${campaignId}-analysis`;
   if (activeJobs.has(controlKey)) {
     logger.warn(`[AIWorker] AI Analysis is already active for campaign ${campaignId}`);
@@ -65,7 +76,7 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
   let failedCount = 0;
 
   try {
-    const allLeads = await getSheetLeads(userId, campaignId);
+    const allLeads = (await getSheetLeads(userId, campaignId)).filter((l) => !selection || selection.rows.has(l.sheet_row_index));
     totalLeads = allLeads.length;
     // ONLY process pending or previously failed leads
     // 'Analyzing' is included: no other job is active here, so such a row was
@@ -88,7 +99,7 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
         completed: allLeads.length,
       });
       // Notify orchestrator for potential auto-chaining
-      await pipelineOrchestrator.onAIAnalysisCompleted(userId, campaignId);
+      if (!selection) await pipelineOrchestrator.onAIAnalysisCompleted(userId, campaignId);
       return;
     }
 
@@ -156,7 +167,7 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
           }
         }
 
-        const bName = lead.business_name || lead.company_name || 'Business';
+        const bName = displayName(lead.business_name || lead.company_name, lead.website) || 'Business';
         if (!scrapedText.trim()) scrapedText = `Business name: ${bName}. Website: ${lead.website || 'Unavailable'}.`;
 
         const outreach = pipelineOrchestrator.getCampaignOutreachSettings(campaignId, userId);
@@ -199,6 +210,7 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
         }
       }
 
+      selection?.onLead?.();
       pipelineOrchestrator.updateStageState(
         userId,
         campaignId,
@@ -227,7 +239,7 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
       );
 
       // Notify orchestrator
-      await pipelineOrchestrator.onAIAnalysisCompleted(userId, campaignId);
+      if (!selection) await pipelineOrchestrator.onAIAnalysisCompleted(userId, campaignId);
     }
   } catch (error: unknown) {
     const message = getErrorMessage(error);
@@ -252,7 +264,7 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
 /**
  * Runs Personalized Email Generation for all pending leads in the selected campaign sheet
  */
-export async function runEmailGenerationForCampaign(campaignId: string, userId: string) {
+export async function runEmailGenerationForCampaign(campaignId: string, userId: string, selection?: StageSelection) {
   const controlKey = `${campaignId}-generation`;
   if (activeJobs.has(controlKey)) {
     logger.warn(`[AIWorker] Email Generation is already active for campaign ${campaignId}`);
@@ -262,7 +274,7 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
   activeJobs.set(controlKey, control);
 
   try {
-    const allLeads = await getSheetLeads(userId, campaignId);
+    const allLeads = (await getSheetLeads(userId, campaignId)).filter((l) => !selection || selection.rows.has(l.sheet_row_index));
     // ONLY process leads whose email generation is Pending or Failed, with valid email
     const pendingLeads = allLeads.filter(
       (l) =>
@@ -289,7 +301,7 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
         completed: allLeads.length,
       });
       // Notify orchestrator for potential auto-chaining
-      await pipelineOrchestrator.onEmailGenerationCompleted(userId, campaignId);
+      if (!selection) await pipelineOrchestrator.onEmailGenerationCompleted(userId, campaignId);
       return;
     }
 
@@ -378,6 +390,8 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
           { range: 'L', values: [['Failed']] },
           { range: 'AH', values: [[`Generation Error: ${err.message}`]] },
         ]);
+      } finally {
+        selection?.onLead?.();
       }
     }
 
@@ -392,7 +406,7 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
       });
 
       // Notify orchestrator
-      await pipelineOrchestrator.onEmailGenerationCompleted(userId, campaignId);
+      if (!selection) await pipelineOrchestrator.onEmailGenerationCompleted(userId, campaignId);
     }
   } catch (err: any) {
     logger.error(`[AIWorker] Error during Email Generation for campaign ${campaignId}: ${err.message}`);

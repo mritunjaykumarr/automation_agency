@@ -61,6 +61,8 @@ function database(url: URL, init: RequestInit): Response {
     const [, op, value] = expression.replace(/^not\./, '').match(/^(\w+)\.(.*)$/s)!;
     const test = (row: Row) => {
       const cell = row[column] ?? null;
+      if (op === 'in') return value!.slice(1, -1).split(',').map((v) => v.replace(/"/g, '')).includes(String(cell));
+      if (op === 'neq') return cell !== null && String(cell) !== value;
       if (op === 'is') return String(cell) === value;
       if (op === 'ilike') return String(cell ?? '').toLowerCase().includes(value!.replace(/%/g, '').toLowerCase());
       return String(cell) === value;
@@ -70,7 +72,7 @@ function database(url: URL, init: RequestInit): Response {
   for (const [key, value] of url.searchParams) {
     if (['select', 'order', 'limit', 'offset', 'on_conflict', 'columns'].includes(key)) continue;
     if (key === 'or') {
-      const parts = value.slice(1, -1).split(',').map((p) => compare(p.slice(0, p.indexOf('.')), p.slice(p.indexOf('.') + 1)));
+      const parts = value.slice(1, -1).split(/,(?![^(]*\))/).map((p) => compare(p.slice(0, p.indexOf('.')), p.slice(p.indexOf('.') + 1)));
       tests.push((row) => parts.some((t) => t(row)));
     } else tests.push(compare(key, value));
   }
@@ -471,7 +473,7 @@ async function main() {
   await step('the leads API filters, counts and exports, for signed-in users only', async () => {
     assert.equal((await fetch(`${base}/api/leads`)).status, 401);
     const all: any = await (await api('/api/leads')).json();
-    assert.deepEqual(all.counts, { total: 7, email: 4, phone: 5, noWebsite: 1 });
+    assert.deepEqual(all.counts, { total: 7, email: 4, phone: 5, noWebsite: 1, ready: 0, review: 0, sent: 3 });
     const found: any = await (await api('/api/leads?type=email&search=bright')).json();
     assert.equal(found.total, 1);
     const csv = await (await api('/api/leads/export')).text();
@@ -499,6 +501,55 @@ async function main() {
     assert.equal(stats.days.length, 14);
     assert.equal(stats.days.at(-1).total, 7);
     assert.deepEqual(stats.keywords[0], { name: 'Dentist', total: 7, email: 4 });
+  });
+  await step('picked leads can be written and sent from My Leads, and only those', async () => {
+    const add = (name: string, email: string) => {
+      db.leads!.push({ id: `pick-${email.split('@')[0]}`, user_id: 'u1', business_name: name, email, website: `https://${email.split('@')[1]}/`, search_keyword: 'Dentist', country: 'United Kingdom', created_at: new Date().toISOString() });
+    };
+    add('About Us', 'hello@solo.example');
+    add('Other &amp; Co', 'hello@other.example');
+    add('Big Brand', 'media@brand.example');
+    const status = async () => ((await (await api('/api/leads/action')).json()) as any).state;
+    const act = async (action: string, ids: string[]) => {
+      const res = await api('/api/leads/action', { method: 'POST', body: JSON.stringify({ action, ids }) });
+      assert.equal(res.status, 200);
+      await until(action, async () => (await status()).status !== 'running');
+      return status();
+    };
+    assert.equal((await api('/api/leads/action', { method: 'POST', body: JSON.stringify({ action: 'send' }) })).status, 400, 'no selection is never everything');
+
+    const before = sentMail.length;
+    const early = await act('send', ['pick-hello']);
+    assert.match(early.message, /Nothing to send/);
+    db.leads!.find((l) => l.email === 'hello@other.example')!.id = 'pick-other';
+
+    const written = await act('write', ['pick-hello', 'pick-media']);
+    assert.match(written.message, /1 email is ready to send/);
+    assert.match(written.message, /1 skipped: the address belongs to a press/);
+    assert.equal(sentMail.length, before, 'writing must not send');
+    const solo = db.leads!.find((l) => l.id === 'pick-hello')!;
+    assert.equal(solo.email_generation_status, 'Ready');
+    const own = Object.values(sheets).filter((s) => s.name.includes('My Leads'));
+    assert.equal(own.length, 1);
+
+    // A second selection goes into the same sheet, below the first.
+    await act('analyze', ['pick-other']);
+    assert.equal(Object.values(sheets).filter((s) => s.name.includes('My Leads')).length, 1);
+    assert.deepEqual(own[0]!.rows.slice(1).map((r) => r[3]), ['hello@solo.example', 'hello@other.example']);
+
+    const shown: any = await (await api('/api/leads/pick-hello/email')).json();
+    assert.ok(shown.lead.generated_email_body.includes('<p style="margin: 0 0 14px;">Hello,</p>'), 'a page title is not used as a name');
+    const list: any = await (await api('/api/leads?type=ready')).json();
+    assert.deepEqual(list.leads.map((l: any) => l.business_name), ['solo.example']);
+
+    assert.match((await act('send', ['pick-hello', 'pick-other'])).message, /Sending 1 email.*1 have no approved email/);
+    await until('picked email', () => sentMail.length === before + 1);
+    await until('status', () => solo.email_status === 'Sent');
+    assert.match((await act('send', ['pick-hello'])).message, /already emailed/);
+
+    await api('/api/leads/remove', { method: 'POST', body: JSON.stringify({ ids: ['pick-media'] }) });
+    const all: any = await (await api('/api/leads?search=brand')).json();
+    assert.equal(all.total, 0);
   });
   await step('sender details are checked, saved and used', async () => {
     const save = (body: object) => api('/api/leads/profile', { method: 'PUT', body: JSON.stringify(body) });

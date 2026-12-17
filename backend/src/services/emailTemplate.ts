@@ -1,4 +1,5 @@
 import type { TenantProfile } from '../utils/tenantConfig';
+import { chooseCompanyName } from './scraperExtraction';
 
 /**
  * The fixed look of every email the app writes. The AI only supplies sentences.
@@ -19,8 +20,8 @@ const isWebUrl = (url: string | undefined): url is string => /^https?:\/\//i.tes
 /** "Bright Dental Ltd." is greeted as "Bright Dental". Names that are not names are not used. */
 export function greetingFor(businessName: string, contactName?: string): string {
   if (contactName?.trim()) return `Hi ${contactName.trim()},`;
-  const name = businessName.replace(/[\s,]+(ltd|limited|inc|llc|llp|plc|corp|co)\.?$/i, '').trim();
-  return name && name.length <= 40 && !/https?:|[|:]/.test(name) ? `Hi ${name} team,` : 'Hello,';
+  const name = (chooseCompanyName([businessName]) || '').replace(/[\s,]+(ltd|limited|inc|llc|llp|plc|corp|co)\.?$/i, '').trim();
+  return name && name.length <= 40 && !/https?:|[|:]/.test(name) && !/^[\w-]+(\.[a-z]+)+$/i.test(name) ? `Hi ${name} team,` : 'Hello,';
 }
 
 /** Everything a person needs to get in touch: name, company, website, phone and email. */

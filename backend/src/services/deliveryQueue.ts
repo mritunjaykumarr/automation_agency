@@ -40,6 +40,10 @@ class DeliveryQueue {
     return state;
   }
 
+  public waitingCount(userId: string): number {
+    return this.getUserState(userId).queue.length;
+  }
+
   private emitProgress(userId: string, campaignId: string, status: string, extra: Record<string, unknown> = {}) {
     const state = this.getUserState(userId);
     const sent = state.sent.get(campaignId) || 0;
@@ -58,9 +62,9 @@ class DeliveryQueue {
 
   /**
    * Starts or resumes delivery for a campaign. If another campaign is already
-   * sending, this one is added behind it.
+   * sending, this one is added behind it. `only` limits it to the given rows.
    */
-  public async startCampaignDelivery(campaignId: string, userId: string) {
+  public async startCampaignDelivery(campaignId: string, userId: string, only?: Set<number>) {
     const state = this.getUserState(userId);
     try {
       const account = await accountSendingTracker.getAccountConfig(userId);
@@ -85,7 +89,7 @@ class DeliveryQueue {
         }
       }
 
-      const ready = leads.filter((lead) => isReadyToSend(lead) && !queuedRows.has(lead.sheet_row_index));
+      const ready = leads.filter((lead) => (!only || only.has(lead.sheet_row_index)) && isReadyToSend(lead) && !queuedRows.has(lead.sheet_row_index));
       if (ready.length === 0 && queuedRows.size === 0) {
         const review = leads.filter((l) => l.email_generation_status === 'Manual Review').length;
         this.emitProgress(userId, campaignId, 'Completed', {
