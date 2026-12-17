@@ -42,6 +42,13 @@ const IGNORED_DOMAINS = [
   'example.com',
   'test.com',
   // Directories, marketplaces and review sites: these are not the business itself.
+  'f6s.com', 'builtwith.com', 'semrush.com', 'similarweb.com', 'ahrefs.com', 'shopify.com', 'wix.com', 'squarespace.com',
+  'bigcommerce.com', 'woocommerce.com', 'wordpress.com', 'wordpress.org', 'hubspot.com', 'emarketer.com',
+  'mordorintelligence.com', 'grandviewresearch.com', 'gartner.com', 'mckinsey.com', 'deloitte.com', 'trade.gov', 'sba.gov',
+  'fsb.org.uk', 'startups.co.uk', 'startups.com', 'builtin.com', 'g2.com', 'capterra.com', 'getapp.com', 'softwareadvice.com',
+  'producthunt.com', 'ycombinator.com', 'pitchbook.com', 'tracxn.com', 'owler.com', 'cbinsights.com', 'storeleads.app',
+  'cartinsight.io', 'gripsintelligence.com', 'substack.com', 'github.com', 'stackoverflow.com', 'businessinsider.com',
+  'cnbc.com', 'bloomberg.com', 'reuters.com', 'techradar.com', 'pcmag.com', 'nerdwallet.com', 'investopedia.com',
   'yell.com', 'bark.com', 'thumbtack.com', 'angi.com', 'angieslist.com', 'homeadvisor.com', 'houzz.com',
   'trustpilot.com', 'checkatrade.com', 'trustatrader.com', 'mybuilder.com', 'ratedpeople.com', 'bbb.org',
   'mapquest.com', 'foursquare.com', 'clutch.co', 'goodfirms.co', 'sortlist.com', 'designrush.com', 'upcity.com',
@@ -373,7 +380,8 @@ export function rankBusinessEmails(candidates: EmailCandidate[], website: string
     if (candidate.source === 'mailto') score += 30;
     if (isContactLikePage(candidate.pageUrl)) score += 20;
     if (/^(info|contact|hello|sales|enquiries|inquiries|support|office|admin|team)$/i.test(localPart)) score += 15;
-    if (/^(privacy|legal|press|media|careers|jobs|noreply|no-reply)$/i.test(localPart)) score -= 20;
+    // These reach a department that cannot answer a business offer.
+    if (/^(privacy|legal|press|media|pr|careers?|jobs?|hr|recruitment|recruiting|vacancies|accounts?|billing|invoices?|dpo|gdpr|compliance|abuse|security|webmaster|partners?|investors?|ir)$/i.test(localPart)) score -= 60;
 
     best.set(email, Math.max(best.get(email) ?? Number.NEGATIVE_INFINITY, score));
   }
@@ -463,10 +471,14 @@ export function chooseBusinessPhone(candidates: PhoneCandidate[]): string | null
   return sorted[0]?.[0] ?? null;
 }
 
+// Titles of blocked, broken and article pages, which are not company names.
+const NOT_A_NAME =
+  /^(checking your browser|just a moment|attention required|access denied|are you (a )?(human|robot)|verify(ing)? you|please wait|security check|robot check|(error )?(403|404|500|502|503)\b|page not found|coming soon|under construction|list of\b|the uk.s top\b|(the )?(top|best) \d+\b)|^(forbidden|not found|one moment|home( ?page)?|index|untitled|welcome|contact( us)?|about( us)?|site|website)[.\s]*$/i;
+
 function cleanCompanyName(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const name = decodeHtmlEntities(value).replace(/\s+/g, ' ').trim();
-  if (name.length < 2 || name.length > 160 || /[@<>]/.test(name)) return null;
+  if (name.length < 2 || name.length > 160 || /[@<>]/.test(name) || NOT_A_NAME.test(name)) return null;
   return name;
 }
 

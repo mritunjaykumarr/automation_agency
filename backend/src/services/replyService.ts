@@ -2,11 +2,9 @@ import { CalendlyService } from './calendlyService';
 import { generateAIResponse } from './aiEngine';
 import { getTenantProfile, TenantProfile } from '../utils/tenantConfig';
 import { logger } from '../utils/logger';
+import { escapeHtml, replyHtml } from './emailTemplate';
 
 export type ReplyIntent = 'MEETING' | 'REJECTED' | 'QUESTION';
-
-const escapeHtml = (text: string) =>
-  text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
 
 /** Keeps only what the person wrote, without the quoted earlier email. */
 export function stripQuotedText(text: string): string {
@@ -80,35 +78,25 @@ export async function getBookingUrl(tenant: TenantProfile): Promise<string> {
   return tenant.calendlyFallbackUrl;
 }
 
-const WRAPPER = `font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937; line-height: 1.6; font-size: 15px;`;
-
-function signature(tenant: TenantProfile): string {
-  const url = escapeHtml(tenant.portfolioUrl);
-  return `
-  <div style="margin-top: 20px; padding-top: 14px; border-top: 1px solid #e5e7eb;">
-    <strong style="color: #111827; font-size: 15px;">${escapeHtml(tenant.name)}</strong><br/>
-    <span style="color: #6b7280; font-size: 13px;">${escapeHtml(tenant.title)}</span><br/>
-    <a href="${url}" style="color: #4f46e5; text-decoration: none; font-size: 13px; font-weight: 600;">${url.replace(/^https?:\/\//, '')}</a>
-  </div>`;
-}
-
 export function plainReplyHtml(text: string, tenant: TenantProfile): string {
-  const paragraphs = text
-    .split(/\n{2,}/)
-    .map((p) => `<p style="margin-bottom: 14px;">${escapeHtml(p.trim()).replace(/\n/g, '<br/>')}</p>`)
-    .join('\n');
-  return `<div style="${WRAPPER}">\n${paragraphs}${signature(tenant)}\n</div>`;
+  return replyHtml(text.split(/\n{2,}/).map((p) => escapeHtml(p.trim()).replace(/\n/g, '<br/>')), tenant);
 }
 
 export function meetingReplyHtml(bookingUrl: string, tenant: TenantProfile): string {
   const url = escapeHtml(bookingUrl);
-  return `<div style="${WRAPPER}">
-  <p style="margin-bottom: 14px;">Hi,</p>
-  <p style="margin-bottom: 14px;">Thank you for getting back to me. I would be glad to walk you through a few ideas on a short call.</p>
-  <p style="margin-bottom: 14px;">Please pick a time that suits you:</p>
-  <p style="margin: 18px 0 22px;"><a href="${url}" style="display: inline-block; background-color: #4f46e5; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 14px;">Choose a time</a></p>
-  <p style="margin-bottom: 14px; font-size: 13px; color: #6b7280;">Or open this link: <a href="${url}" style="color: #4f46e5;">${url}</a></p>${signature(tenant)}
-</div>`;
+  if (!url) {
+    return replyHtml([
+      'Hello,',
+      'Thank you for your reply. I would be glad to speak with you.',
+      'Which day and time suit you best for a 10-minute call?',
+    ], tenant);
+  }
+  return replyHtml([
+    'Hello,',
+    'Thank you for your reply. I would be glad to speak with you.',
+    `Please choose a time that suits you: <a href="${url}" style="color: #1a56db;">${url}</a>`,
+    'If none of the times work, reply with one that does and I will arrange it.',
+  ], tenant);
 }
 
 export { getTenantProfile };

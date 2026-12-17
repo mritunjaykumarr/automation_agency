@@ -23,8 +23,13 @@ export const getCampaigns = async (req: Request, res: Response) => {
     }));
     res.json(enriched);
   } catch (error: any) {
-    logger.error('Error in getCampaigns:', error.message);
-    res.status(500).json({ error: error.message });
+    logger.error(`Error in getCampaigns: ${error.message}`);
+    const disconnected = error?.code === 'GOOGLE_REAUTH_REQUIRED' || /google.*(token|connect|auth)|invalid_grant|insufficient/i.test(error.message);
+    res.status(disconnected ? 424 : 502).json({
+      error: disconnected
+        ? 'Google is not connected. Sign out, sign in again with Google and allow Sheets, Drive and Gmail.'
+        : `Google Sheets did not answer: ${error.message}`,
+    });
   }
 };
 

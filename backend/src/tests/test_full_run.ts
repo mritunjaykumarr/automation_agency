@@ -39,7 +39,9 @@ const columns: Record<string, Set<string>> = {};
 for (const [, table, body] of setupSql.matchAll(/CREATE TABLE IF NOT EXISTS public\.(\w+) \(([\s\S]*?)\n\);/g)) {
   columns[table!] = new Set([...body!.matchAll(/^\s{4}([a-z_]+)\s/gm)].map((m) => m[1]!));
 }
-for (const [, name] of setupSql.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)) columns.leads!.add(name!);
+for (const [, table, body] of setupSql.matchAll(/ALTER TABLE public\.(\w+)\n([\s\S]*?);/g)) {
+  for (const [, name] of body!.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)) columns[table!]!.add(name!);
+}
 
 const db: Record<string, Row[]> = { leads: [], raw_email_records: [], user_tokens: [], user_settings: [], user_profiles: [] };
 const missingTables = new Set<string>();
@@ -174,7 +176,7 @@ function googleApi(url: URL, init: RequestInit): Response {
     else writeRange(id!, range!.replace(':append', ''), body.values);
     return json({});
   }
-  if (p === '/drive/v3/files') return json({ files: Object.entries(sheets).map(([id, s]) => ({ id, name: s.name, createdTime: new Date().toISOString() })).reverse() });
+  if (p === '/drive/v3/files') return json({ files: Object.entries(sheets).map(([id, s]) => ({ id, name: s.name, createdTime: new Date().toISOString(), modifiedTime: String(JSON.stringify(s.rows).length) })).reverse() });
   if (p === '/gmail/v1/users/me/messages/send') {
     const raw = Buffer.from(body.raw, 'base64url').toString();
     const [head, content] = raw.split('\r\n\r\n');
@@ -208,6 +210,12 @@ const mail = (id: string, from: string, subject: string, text: string) => ({
 
 // ---------- AI ---------------------------------------------------------------
 let groqDown = false;
+let drafts = 0;
+const GOOD_EMAIL = [
+  'I was looking at your website and saw that you treat patients across London. When I searched for your services on Google, your practice was not easy to find.',
+  'People who are new to the area often choose from the first few results, so some of them may never see your site. I help small practices make their pages clearer for search, so that local patients can find them.',
+  'Would a 10-minute call next week be useful, so I can explain what I would change?',
+];
 function groqApi(init: RequestInit): Response {
   if (groqDown) return json({ error: { message: 'Service unavailable' } }, 400);
   const prompt: string = JSON.parse(String(init.body)).messages[0].content;
@@ -220,7 +228,15 @@ function groqApi(init: RequestInit): Response {
   } else if (prompt.includes('You handle replies')) {
     answer = /call/.test(prompt.split('<prospect_reply>')[1]!.split('</prospect_reply>')[0]!) ? 'INTENT: MEETING' : 'INTENT: QUESTION\nGood question, I will confirm that.';
   } else if (prompt.includes('follow-up number')) answer = 'Just checking whether you saw my note.';
-  else answer = JSON.stringify({ subject: 'An idea for your site', body: '<div><p>Hello from the test. <a href="https://me.example">Site</a></p></div>' });
+  else if (prompt.includes('select sales prospects')) {
+    const lines = prompt.split('<results>')[1]!.split('</results>')[0]!.trim().split('\n');
+    answer = JSON.stringify({ keep: lines.filter((l) => !l.includes('toolmaker')).map((l) => parseInt(l, 10)) });
+  } else {
+    drafts++;
+    answer = JSON.stringify(drafts === 1
+      ? { subject: 'Boost your business!!', paragraphs: ['I hope this email finds you well!'] } // has to be refused and rewritten
+      : { subject: 'Finding your practice on Google', paragraphs: GOOD_EMAIL });
+  }
   return json({ id: '1', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: answer }, finish_reason: 'stop' }] });
 }
 
@@ -239,7 +255,7 @@ const fakeFetch: typeof fetch = async (input, init = {}) => {
     await new Promise((r) => setTimeout(r, slowSites));
     const { q } = JSON.parse(String(init.body));
     if (url.pathname === '/places') return json({ places: /London/.test(q) ? places : [] });
-    return json({ organic: [{ link: 'https://www.yelp.com/x', title: 'Yelp' }, { link: internalSite }, { link: 'https://web-found.example/blog', title: 'Found', snippet: 'A shop' }] });
+    return json({ organic: [{ link: 'https://www.yelp.com/x', title: 'Yelp' }, { link: internalSite }, { link: 'https://toolmaker.example/', title: 'Software for dentists' }, { link: 'https://ranking.example/', title: '25 best dentists in the UK' }, { link: 'https://web-found.example/blog', title: 'Found', snippet: 'A shop' }] });
   }
   if (url.hostname.endsWith('googleapis.com')) return googleApi(url, init);
   if (url.hostname === 'api.groq.com') return groqApi(init);
@@ -293,6 +309,10 @@ async function main() {
   const UK = ['United Kingdom'];
 
   connect('u1');
+  db.user_profiles!.push({
+    user_id: 'u1', display_name: 'Asha Rao', title: 'Founder', agency_name: 'Rao Studio', portfolio_url: 'https://studio.example',
+    calendly_url: 'https://calendly.com/asha', email: 'asha@studio.example', phone: '+44 20 7946 0999',
+  });
   sheetErrors = 1;
   await runAdvancedScraper('u1', ['Dentist'], UK, 1, 1, { maxLeads: 6, automationMode: 'manual' });
 
@@ -325,6 +345,7 @@ async function main() {
     assert.equal(leadsOf('u1').length, 7);
     assert.ok(leadsOf('u1').some((l) => l.email === 'team@web-found.example'));
     assert.ok(lastRuns.get('u1')!.alreadyKnownLeads >= 6);
+    assert.ok(!requested.some((u) => /toolmaker|ranking/.test(u)), 'articles and suppliers are not crawled');
     assert.ok(!requested.includes(internalSite), 'private network addresses must not be requested');
   });
 
@@ -385,9 +406,19 @@ async function main() {
     await until('sending', () => sentMail.length >= 2);
     await wait(2500);
     assert.deepEqual(sentMail.map((m) => m.to).sort(), ['hello@happy-smiles.example', 'info@bright-dental.example']);
-    assert.ok(sentMail.every((m) => m.html.includes('reply "no"') && !m.html.includes('localhost')));
+    assert.ok(sentMail.every((m) => m.html.includes('Reply "no"') && !m.html.includes('localhost')));
     assert.ok(sentMail[0]!.raw.split('\r\n').every((line) => line.length < 1000));
     assert.equal((await rowOf('info@bright-dental.example')).email_status, 'Sent');
+  });
+  await step('emails are rewritten when unprofessional, and carry full contact details', () => {
+    for (const message of sentMail) {
+      assert.equal(message.subject, 'Finding your practice on Google');
+      assert.ok(!/finds you well|Boost/.test(message.html));
+      assert.match(message.html, /Best regards,.*Asha Rao/s);
+      for (const detail of ['+44 20 7946 0999', 'asha@studio.example', 'studio.example', 'calendly.com/asha']) assert.ok(message.html.includes(detail), detail);
+    }
+    const bright = sentMail.find((m) => m.to.startsWith('info@bright'))!;
+    assert.ok(bright.html.includes('Hi Bright Dental team,'));
   });
   await step('the sent counter is stored and survives a restart', async () => {
     await until('settings', () => db.user_settings!.find((s) => s.user_id === 'u1')?.settings.sending?.emailsSentToday === 2);
@@ -446,6 +477,35 @@ async function main() {
     const csv = await (await api('/api/leads/export')).text();
     assert.equal(csv.trim().split('\r\n').length, 8);
     assert.ok(csv.includes(`'=SUM`));
+  });
+  await step('unchanged sheets are not read again, and a failure is reported as one', async () => {
+    await getCampaignSheets('u1');
+    invalidateSheetCache('none'); // only the campaign list has to be built again
+    requested = [];
+    await Promise.all([getCampaignSheets('u1'), getCampaignSheets('u1')]);
+    assert.equal(requested.filter((u) => u.includes('/drive/')).length, 1);
+    assert.equal(requested.filter((u) => u.includes('/values/')).length, 0);
+    const other = await fetch(`${base}/api/campaigns`, { headers: { authorization: 'Bearer token-nobody' } });
+    assert.equal(other.status, 424);
+    assert.match(((await other.json()) as any).error, /Google is not connected/);
+  });
+  await step('leads from older sheets can be imported, once', async () => {
+    db.leads = db.leads!.filter((l) => l.user_id !== 'u1');
+    const first: any = await (await api('/api/leads/import', { method: 'POST' })).json();
+    assert.equal(first.imported, 7);
+    const again: any = await (await api('/api/leads/import', { method: 'POST' })).json();
+    assert.equal(again.imported, 0);
+    const stats: any = await (await api('/api/leads/stats?timeZone=Asia/Calcutta')).json();
+    assert.equal(stats.days.length, 14);
+    assert.equal(stats.days.at(-1).total, 7);
+    assert.deepEqual(stats.keywords[0], { name: 'Dentist', total: 7, email: 4 });
+  });
+  await step('sender details are checked, saved and used', async () => {
+    const save = (body: object) => api('/api/leads/profile', { method: 'PUT', body: JSON.stringify(body) });
+    assert.equal((await save({ display_name: 'A', agency_name: 'B', portfolio_url: 'javascript:alert(1)' })).status, 400);
+    assert.equal((await save({ display_name: 'Ravi', agency_name: 'Ravi Web', phone: '123456789' })).status, 200);
+    const preview: any = await (await api('/api/leads/profile/preview')).json();
+    assert.ok(preview.html.includes('Ravi Web') && !preview.html.includes('calendly'));
   });
   await step('the setup check reports what is missing', async () => {
     const { checks }: any = await (await api('/api/leads/setup')).json();

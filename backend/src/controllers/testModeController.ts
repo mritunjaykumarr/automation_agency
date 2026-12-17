@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middleware/auth';
-import { analyzeWebsite, generateEmailFromAnalysis } from '../services/aiEngine';
+import { generateAndQaEmail, researchLead, serializeResearch } from '../services/outreachEngine';
 import { messageText } from '../services/replyService';
 import { GmailProvider } from '../services/email/GmailProvider';
 import {
@@ -40,7 +40,8 @@ async function fetchWebsiteText(url: string): Promise<string> {
     clearTimeout(timeoutId);
 
     if (!res.ok) {
-      return `Website ${targetUrl} returned status ${res.status}. Business digital presence under evaluation.`;
+      logger.warn(`[TestMode] ${targetUrl} returned status ${res.status}`);
+      return '';
     }
 
     const html = await res.text();
@@ -52,10 +53,10 @@ async function fetchWebsiteText(url: string): Promise<string> {
       .replace(/\s+/g, ' ')
       .trim();
 
-    return cleaned.slice(0, 3500) || `Website content retrieved for ${targetUrl}.`;
+    return cleaned.slice(0, 3500);
   } catch (err: any) {
-    logger.warn(`[TestMode] Fast fetch failed for ${targetUrl}: ${err.message}. Using fallback.`);
-    return `Website content for ${targetUrl}. Business offering digital services and products.`;
+    logger.warn(`[TestMode] Could not read ${targetUrl}: ${err.message}`);
+    return '';
   }
 }
 
@@ -117,10 +118,18 @@ export async function dispatchTestEmail(req: AuthenticatedRequest, res: Response
 
     // 2. Fetch website content and analyze with AI
     const scrapedText = await fetchWebsiteText(website);
-    const analysis = await analyzeWebsite(derivedBusinessName, website, scrapedText, userId);
+    if (!scrapedText) {
+      // Without the page there is nothing true to write about.
+      res.status(400).json({ error: `${website} could not be read. Check the address or try another website.` });
+      return;
+    }
+    const research = await researchLead(derivedBusinessName, website, scrapedText, { userId });
+    if (research.recommendedService === 'none') research.recommendedService = 'website_development';
+    research.noStrongOpportunity = false; // a test always needs an email to send
+    const analysis = serializeResearch(research);
 
-    // 3. Generate the cold email with the sender's own profile
-    const { subject, body } = await generateEmailFromAnalysis(derivedBusinessName, website, analysis, undefined, userId);
+    // 3. Write the email exactly as a campaign does, so the test shows the real result
+    const { subject, body } = await generateAndQaEmail(research, { userId });
 
     // 4. Record lead in CRM Google Sheet
     const leadData = {

@@ -158,6 +158,10 @@ CREATE TABLE IF NOT EXISTS public.user_profiles (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+ALTER TABLE public.user_profiles
+    ADD COLUMN IF NOT EXISTS phone TEXT,
+    ADD COLUMN IF NOT EXISTS postal_address TEXT;
+
 -- ---------- Row level security and triggers --------------------------
 DO $$
 DECLARE t TEXT;

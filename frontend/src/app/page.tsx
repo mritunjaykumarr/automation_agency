@@ -4,10 +4,12 @@ import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '../store/authStore';
 import { motion } from 'framer-motion';
-import { Play, BarChart3, LogOut, Sparkles, Database, Shield, ShieldCheck, Loader2, StopCircle, Clock, Pause, RefreshCw, Globe, Search, Layers, FileSpreadsheet, FileText, MessageSquare, Settings2, LayoutDashboard, CheckCircle2, AlertTriangle, Copy, X, MapPin, Terminal, Zap, ArrowUpRight, Mail, Activity, Download } from 'lucide-react';
+import { Play, BarChart3, LogOut, Sparkles, Database, Shield, ShieldCheck, Loader2, StopCircle, Clock, Pause, RefreshCw, Globe, Search, Layers, FileSpreadsheet, FileText, Settings2, LayoutDashboard, CheckCircle2, AlertTriangle, Copy, X, MapPin, Terminal, Zap, ArrowUpRight, Mail, Activity, Download } from 'lucide-react';
 import { socket } from '../lib/socket';
 import { BACKEND_URL } from '../lib/api';
 import { MyLeads } from '../components/MyLeads';
+import { Analytics } from '../components/Analytics';
+import { SettingsTab } from '../components/SettingsTab';
 import { SetupChecklist } from '../components/SetupChecklist';
 import { CollectedData } from '../components/CollectedData';
 import { CountryFlag } from '../components/CountryFlag';
@@ -96,7 +98,7 @@ export default function Home() {
 
   const [triggerLoading, setTriggerLoading] = useState(false);
   const [scraperError, setScraperError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'scraper' | 'leads' | 'campaigns' | 'test-mode'>('scraper');
+  const [activeTab, setActiveTab] = useState<'scraper' | 'leads' | 'campaigns' | 'analytics' | 'settings' | 'test-mode'>('scraper');
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [showRegionModal, setShowRegionModal] = useState(false);
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set(['United Kingdom', 'United States', 'Canada']));
@@ -518,7 +520,7 @@ export default function Home() {
           </div>
 
           <button
-            onClick={() => setActiveTab('test-mode')}
+            onClick={() => { setActiveTab('test-mode'); setSidebarActiveTab('test-mode'); }}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl border text-xs font-semibold transition-all shadow-sm cursor-pointer active:scale-95 ${
               activeTab === 'test-mode'
                 ? 'bg-violet-600 text-white border-violet-500 shadow-[0_0_12px_rgba(124,58,237,0.4)]'
@@ -569,10 +571,9 @@ export default function Home() {
               { id: 'lead-discovery', label: 'Lead Discovery', icon: Search, tab: 'scraper' as const },
               { id: 'my-leads', label: 'My Leads', icon: Mail, tab: 'leads' as const },
               { id: 'campaigns', label: 'Campaigns', icon: FileText, tab: 'campaigns' as const },
-              { id: 'templates', label: 'Templates', icon: MessageSquare, tab: 'campaigns' as const },
-              { id: 'integrations', label: 'Integrations', icon: Database, tab: 'campaigns' as const },
-              { id: 'analytics', label: 'Analytics', icon: BarChart3, tab: 'scraper' as const },
-              { id: 'settings', label: 'Settings', icon: Settings2, tab: 'test-mode' as const },
+              { id: 'analytics', label: 'Analytics', icon: BarChart3, tab: 'analytics' as const },
+              { id: 'settings', label: 'Settings', icon: Settings2, tab: 'settings' as const },
+              { id: 'test-mode', label: 'Test Mode', icon: Zap, tab: 'test-mode' as const },
             ].map((item) => (
               <button
                 key={item.id}
@@ -647,10 +648,22 @@ export default function Home() {
                 onClick={() => { setActiveTab('campaigns'); setSidebarActiveTab('campaigns'); }}
                 className={`px-6 py-2 text-sm font-bold rounded-lg transition-all ${activeTab === 'campaigns' ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(124,58,237,0.3)]' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
               >
-                Campaigns
+                Collected Data
               </button>
               <button
-                onClick={() => { setActiveTab('test-mode'); setSidebarActiveTab('settings'); }}
+                onClick={() => { setActiveTab('analytics'); setSidebarActiveTab('analytics'); }}
+                className={`px-6 py-2 text-sm font-bold rounded-lg transition-all ${activeTab === 'analytics' ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(124,58,237,0.3)]' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
+              >
+                Analytics
+              </button>
+              <button
+                onClick={() => { setActiveTab('settings'); setSidebarActiveTab('settings'); }}
+                className={`px-6 py-2 text-sm font-bold rounded-lg transition-all md:hidden ${activeTab === 'settings' ? 'bg-violet-600 text-white' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
+              >
+                Settings
+              </button>
+              <button
+                onClick={() => { setActiveTab('test-mode'); setSidebarActiveTab('test-mode'); }}
                 className={`px-6 py-2 text-sm font-bold rounded-lg transition-all flex items-center gap-1.5 ${activeTab === 'test-mode' ? 'bg-violet-600 text-white shadow-[0_0_15px_rgba(124,58,237,0.3)]' : 'text-zinc-400 hover:text-white hover:bg-zinc-800'}`}
               >
                 <Zap className="h-4 w-4" />
@@ -660,7 +673,7 @@ export default function Home() {
           </div>
         </motion.div>
 
-        <SetupChecklist />
+        {activeTab !== 'settings' && <SetupChecklist />}
         {warning && (
           <div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">{warning}</div>
         )}
@@ -1318,6 +1331,10 @@ export default function Home() {
           <MyLeads onStart={() => { setActiveTab('scraper'); setSidebarActiveTab('lead-discovery'); setShowRegionModal(true); }} />
         ) : activeTab === 'campaigns' ? (
           <CollectedData />
+        ) : activeTab === 'analytics' ? (
+          <Analytics onStart={() => { setActiveTab('scraper'); setSidebarActiveTab('lead-discovery'); setShowRegionModal(true); }} />
+        ) : activeTab === 'settings' ? (
+          <SettingsTab />
         ) : (
           <TestModeTab session={session} />
         )}

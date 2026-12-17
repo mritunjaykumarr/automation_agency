@@ -32,7 +32,7 @@ import {
   X
 } from 'lucide-react';
 import { socket } from '../lib/socket';
-import { BACKEND_URL } from '../lib/api';
+import { api, BACKEND_URL } from '../lib/api';
 import { ViewDataModal } from './ViewDataModal';
 
 
@@ -91,6 +91,7 @@ export function CollectedData() {
   const { session } = useAuthStore();
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [globalMode, setGlobalMode] = useState<'automatic' | 'manual'>('automatic');
 
   // Account Sending & Rate Guard Settings
@@ -150,18 +151,13 @@ export function CollectedData() {
 
   const fetchCampaigns = async () => {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/campaigns`, {
-        headers: { Authorization: `Bearer ${session?.access_token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setCampaigns(data);
-        if (data.length > 0 && data[0].automation_mode) {
-          setGlobalMode(data[0].automation_mode);
-        }
-      }
+      const data = await api<Campaign[]>('/api/campaigns', session?.access_token);
+      setCampaigns(data);
+      setLoadError(null);
+      if (data[0]?.automation_mode) setGlobalMode(data[0].automation_mode);
     } catch (err) {
-      console.error('Failed to fetch campaigns:', err);
+      // Shown to the user. This used to appear as "No campaigns found".
+      setLoadError((err as Error).message);
     } finally {
       setLoading(false);
     }
@@ -457,6 +453,14 @@ export function CollectedData() {
     );
   }
 
+  const errorBox = loadError && (
+    <div role="alert" className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-900/40 bg-red-950/40 px-5 py-4">
+      <span className="flex items-center gap-2 text-sm text-red-200"><AlertTriangle className="h-4 w-4 shrink-0" />Your campaigns could not be loaded. {loadError}</span>
+      <button type="button" onClick={() => { if (campaigns.length === 0) setLoading(true); fetchCampaigns(); }} className="rounded-lg bg-red-900/60 px-4 py-1.5 text-xs font-bold text-white hover:bg-red-800 cursor-pointer">Try again</button>
+    </div>
+  );
+  if (errorBox && campaigns.length === 0) return errorBox;
+
   if (campaigns.length === 0) {
     return (
       <div className="p-16 text-center bg-zinc-900/20 rounded-2xl border border-zinc-800/80 mt-8">
@@ -473,6 +477,7 @@ export function CollectedData() {
 
   return (
     <div className="space-y-6 mt-6">
+      {errorBox}
       {/* Top Global Control & Safety Guard Dashboard */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Card 1: Pipeline Automation Switch */}

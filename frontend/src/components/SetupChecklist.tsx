@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Circle } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
-import { BACKEND_URL } from '../lib/api';
+import { api } from '../lib/api';
 
 interface Check {
   id: string;
@@ -13,31 +13,35 @@ interface Check {
   fix: string;
 }
 
-/** Shows what is still missing before leads or emails can work. Hidden when all is set. */
-export function SetupChecklist() {
+/** Shows what is still missing before leads or emails can work. Hidden when all is set, unless `always`. */
+export function SetupChecklist({ always = false }: { always?: boolean }) {
   const token = useAuthStore((state) => state.session?.access_token);
   const [checks, setChecks] = useState<Check[]>([]);
-  const [unreachable, setUnreachable] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
     if (!token) return;
-    fetch(`${BACKEND_URL}/api/leads/setup`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(async (res) => setChecks(res.ok ? (await res.json()).checks : []))
-      .catch(() => setUnreachable(true));
+    api<{ checks: Check[] }>('/api/leads/setup', token)
+      .then((data) => {
+        setChecks(data.checks);
+        setProblem(null);
+      })
+      .catch((err: Error) => setProblem(err.message));
   }, [token]);
 
-  if (unreachable) {
+  if (problem) {
     return (
       <div role="alert" className="flex items-center gap-2 rounded-xl border border-red-900/40 bg-red-950/40 px-4 py-3 text-sm text-red-200">
-        <AlertTriangle className="h-4 w-4 shrink-0" /> The backend at {BACKEND_URL} cannot be reached. Start it, then reload this page.
+        <AlertTriangle className="h-4 w-4 shrink-0" /> {problem}
       </div>
     );
   }
-  if (checks.every((check) => check.ok)) return null;
+  const done = checks.every((check) => check.ok);
+  if (checks.length === 0 || (done && !always)) return null;
 
   return (
-    <section className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-5">
-      <h2 className="text-sm font-bold text-amber-100">Finish the setup</h2>
+    <section className={`rounded-2xl border p-5 ${done ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-amber-500/30 bg-amber-500/5'}`}>
+      <h2 className="text-sm font-bold text-white">{done ? 'Everything is connected' : 'Finish the setup'}</h2>
       <ul className="mt-3 grid gap-3 sm:grid-cols-2">
         {checks.map((check) => (
           <li key={check.id} className="flex gap-2.5 text-xs">

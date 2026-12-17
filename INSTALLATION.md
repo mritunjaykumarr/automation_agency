@@ -41,8 +41,8 @@ cp backend/.env.example backend/.env
 cp frontend/.env.example frontend/.env.local
 ```
 
-Fill in both files. Set the `TENANT_...` values too: they are the name, agency and links that
-appear in your emails. Never commit these two files.
+Fill in both files. The name, agency, website and phone shown in your emails are set in the
+dashboard under **Settings**. The `TENANT_...` values are only the defaults. Never commit these two files.
 
 ## 4. Install and start
 
@@ -84,6 +84,8 @@ The tests simulate every outside service. They need no keys and cannot send emai
 
 - Backend: `npm run build`, then `npm start`. Set `NODE_ENV=production`, `FRONTEND_URL`,
   `BACKEND_URL` (public https address) and `TRACKING_SECRET`.
+- Deploy the backend and the frontend together. Vercel only hosts the frontend; the backend
+  needs a server that keeps running (for example Render or Railway).
 - Run **one** copy of the backend. Running searches and send queues are kept in memory.
 - Frontend: set `NEXT_PUBLIC_BACKEND_URL` to the backend's public address before building.
 - Open and click tracking is only added to emails when `BACKEND_URL` is a public https address.

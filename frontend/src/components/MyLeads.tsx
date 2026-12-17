@@ -1,10 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowUpRight, Download, Loader2, Mail, Phone, RefreshCw, Search, Users } from 'lucide-react';
+import { ArrowUpRight, Download, FileSpreadsheet, Loader2, Mail, Phone, RefreshCw, Search, Users } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import { socket } from '../lib/socket';
-import { BACKEND_URL } from '../lib/api';
+import { api, BACKEND_URL } from '../lib/api';
 
 interface Lead {
   id: string;
@@ -39,6 +39,8 @@ export function MyLeads({ onStart }: { onStart: () => void }) {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -109,6 +111,28 @@ export function MyLeads({ onStart }: { onStart: () => void }) {
     setExporting(false);
   };
 
+  const importSheets = async () => {
+    setImporting(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const r = await api<{ imported: number; skipped: number; failed: number; unreadable: number }>('/api/leads/import', token, {
+        method: 'POST',
+        signal: AbortSignal.timeout(300_000),
+      });
+      setNotice([
+        `${r.imported} leads added from your sheets.`,
+        r.skipped ? `${r.skipped} were already here or had no contact details.` : '',
+        r.failed ? `${r.failed} could not be saved.` : '',
+        r.unreadable ? `${r.unreadable} sheets could not be read. Try again in a minute.` : '',
+      ].filter(Boolean).join(' '));
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setImporting(false);
+  };
+
   const filtered = type !== 'all' || search !== '';
 
   return (
@@ -121,7 +145,10 @@ export function MyLeads({ onStart }: { onStart: () => void }) {
             </h2>
             <p className="mt-1 text-xs text-zinc-400">Every business found so far, from all runs.</p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={importSheets} disabled={importing} className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-950/60 px-3 py-2 text-xs font-bold text-zinc-200 hover:text-white hover:border-zinc-600 disabled:opacity-50 cursor-pointer">
+              {importing ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />} Import from Google Sheets
+            </button>
             <button type="button" onClick={() => void load()} aria-label="Refresh leads" className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2 text-zinc-300 hover:text-white hover:border-zinc-700 cursor-pointer">
               <RefreshCw className="h-4 w-4" />
             </button>
@@ -168,6 +195,7 @@ export function MyLeads({ onStart }: { onStart: () => void }) {
         </div>
       </div>
 
+      {notice && <p role="status" className="border-b border-emerald-900/40 bg-emerald-950/40 px-6 py-3 text-xs text-emerald-200">{notice}</p>}
       {error && <p role="alert" className="border-b border-red-900/40 bg-red-950/40 px-6 py-3 text-xs text-red-300">{error}</p>}
 
       <div className="overflow-x-auto">
@@ -187,7 +215,7 @@ export function MyLeads({ onStart }: { onStart: () => void }) {
                 <td colSpan={6} className="px-5 py-14 text-center text-zinc-400">
                   {filtered ? 'No leads match this filter.' : (
                     <>
-                      <p className="mb-4">No leads yet.</p>
+                      <p className="mb-4">No leads here yet. Leads from earlier runs can be brought in with Import from Google Sheets.</p>
                       <button type="button" onClick={onStart} className="rounded-lg bg-violet-600 px-4 py-2 font-bold text-white hover:bg-violet-500 cursor-pointer">Find leads</button>
                     </>
                   )}

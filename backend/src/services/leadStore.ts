@@ -190,3 +190,62 @@ export async function exportLeads(userId: string, filter: LeadFilter): Promise<s
     if (leads.length < 1000) return toCsv(rows);
   }
 }
+
+/** Copies leads from older campaign sheets into the database, so My Leads shows all of them. */
+export async function importLeads(userId: string, leads: Array<Omit<StoredLead, 'user_id'>>) {
+  const known = await loadKnownLeads(userId);
+  const result = { imported: 0, skipped: 0, failed: 0 };
+  // Rows with an email first, so the most complete copy of a business is kept.
+  const ordered = [...leads].sort((a, b) => Number(Boolean(b.email)) - Number(Boolean(a.email)));
+  const fresh = ordered.filter((lead) => {
+    const keys: Array<[Set<string>, string | null]> = [
+      [known.emails, lead.email], [known.domains, lead.domain], [known.phones, lead.contact_phone],
+    ];
+    if (!keys.some(([, value]) => value) || keys.some(([set, value]) => value && set.has(value))) {
+      result.skipped++;
+      return false;
+    }
+    for (const [set, value] of keys) if (value) set.add(value);
+    return true;
+  });
+  for (let i = 0; i < fresh.length; i += 10) {
+    const saved = await Promise.all(fresh.slice(i, i + 10).map((lead) => saveLead({ ...lead, user_id: userId })));
+    for (const { outcome } of saved) result[outcome === 'saved' ? 'imported' : outcome === 'duplicate' ? 'skipped' : 'failed']++;
+  }
+  return result;
+}
+
+/** Leads per day, business type and country for the Analytics page. */
+export async function leadStats(userId: string, timeZone: string) {
+  const day = (() => {
+    try {
+      return new Intl.DateTimeFormat('en-CA', { timeZone });
+    } catch {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC' });
+    }
+  })();
+  const days = new Map<string, number>();
+  for (let i = 13; i >= 0; i--) days.set(day.format(new Date(Date.now() - i * 86400000)), 0);
+  const keywords = new Map<string, { total: number; email: number }>();
+  const countries = new Map<string, { total: number; email: number }>();
+
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from('leads').select('id, created_at, search_keyword, country, email').eq('user_id', userId).order('id').range(from, from + 999);
+    if (error) throw new Error(error.message);
+    for (const row of data || []) {
+      const key = day.format(new Date(row.created_at));
+      if (days.has(key)) days.set(key, days.get(key)! + 1);
+      for (const [group, value] of [[keywords, row.search_keyword], [countries, row.country]] as const) {
+        const entry = group.get(value || 'Unknown') || { total: 0, email: 0 };
+        entry.total++;
+        if (row.email) entry.email++;
+        group.set(value || 'Unknown', entry);
+      }
+    }
+    if ((data || []).length < 1000) break;
+  }
+  const ranked = (group: Map<string, { total: number; email: number }>) =>
+    [...group].map(([name, counts]) => ({ name, ...counts })).sort((a, b) => b.total - a.total).slice(0, 8);
+  return { days: [...days].map(([date, total]) => ({ date, total })), keywords: ranked(keywords), countries: ranked(countries) };
+}

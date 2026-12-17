@@ -8,6 +8,7 @@ import { generateLeadQueries, QueryItem, COUNTRY_MAP } from './dorkGenerator';
 import { EnvironmentProxyProvider } from './proxyProvider';
 import { createLiveCRMSheet, SheetLeadWriter } from './googleSheetsService';
 import { loadKnownLeads, saveLead } from './leadStore';
+import { filterProspects } from './prospectFilter';
 import { pipelineOrchestrator, type AutomationMode } from './pipelineOrchestrator';
 import { searchSerperAPI, searchSerperPlaces, QuotaExceededError, type PlaceResult } from './googleSearchClient';
 import {
@@ -182,6 +183,9 @@ export const activeRuns = new Map<string, ScraperRun>();
 const CLOUDFLARE_SIGNATURES = [
   'just a moment',
   'checking your browser',
+  'access denied',
+  'verify you are human',
+  'security check',
   'enable javascript and cookies',
   'please wait while we verify',
   'verifying you are human',
@@ -496,7 +500,8 @@ async function fetchPageSignals(
     }
     return { signals, finalUrl: page.url() };
   } catch (err: any) {
-    emitLog(`Browser fetch failed for ${url}: ${err.message}`);
+    // The rest of a browser error is a technical log with terminal codes.
+    emitLog(`Could not open ${url}: ${String(err.message).split('\n')[0]}`);
     return httpResult;
   } finally {
     if (page) await page.close().catch(() => undefined);
@@ -863,10 +868,18 @@ async function processQueryItem(
       emitLog(`Found ${listings.length} local businesses for "${query}"`);
       prospects = listings.map((listing) => ({ url: listing.website, pageNumber: 1, listing }));
     } else {
-      prospects = await searchSerperAPI(query, maxPages, countryCode, emitLog);
+      const results = await searchSerperAPI(query, maxPages, countryCode, emitLog);
+      // Already-known and directory sites are dropped first, so they use no AI credits.
+      const fresh = results.filter((r) => !isIgnoredWebsite(r.url) && !runState.seenDomains.has(registrableDomain(r.url)));
+      const selected = await filterProspects(keyword, country, fresh);
+      if (results.length > 0) progress.queriesWithResults++;
+      if (selected.length < results.length) {
+        emitLog(`Skipped ${results.length - selected.length} of ${results.length} results that are not possible customers.`);
+      }
+      prospects = selected;
     }
     progress.searchResultsFound += prospects.length;
-    if (prospects.length > 0) progress.queriesWithResults++;
+    if (item.type === 'places' && prospects.length > 0) progress.queriesWithResults++;
   } catch (error: any) {
     if (error instanceof QuotaExceededError) {
       progress.status = 'quota_exceeded';
@@ -919,7 +932,9 @@ async function processQueryItem(
             getContext, url, query, pageNumber, keyword, country, userId, runState, emitLog, listing,
           );
           progress.websitesCrawled++;
-          if (leads.length === 0 && listing && normalisePhone(listing.phone)) {
+          // Not after a stop: the site was not read fully, and a saved lead
+          // without its email would be skipped as known in the next run.
+          if (leads.length === 0 && listing && !runState.isCancelled && normalisePhone(listing.phone)) {
             leads = [leadFromListing(listing, item, userId)];
           }
           for (const lead of leads) await persistLead(lead, runState, emitLog);

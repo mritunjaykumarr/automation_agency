@@ -68,8 +68,14 @@ interface CacheEntry<T> {
 }
 const leadsCache = new Map<string, CacheEntry<any[]>>();
 const campaignsCache = new Map<string, CacheEntry<any[]>>();
+// The version of a sheet that leadsCache holds (Google Drive's modifiedTime)
+const sheetVersions = new Map<string, string>();
+// Loads in progress, so several screens asking at once cause one load
+const campaignLoads = new Map<string, Promise<any[]>>();
+let cacheGeneration = 0;
 
 export function invalidateSheetCache(spreadsheetId?: string) {
+  cacheGeneration++;
   if (spreadsheetId) {
     for (const key of leadsCache.keys()) {
       if (key.includes(spreadsheetId)) {
@@ -259,7 +265,27 @@ export function isReadyToSend(lead: any): boolean {
 /**
  * Retrieves all spreadsheets matching "Live CRM Tracker -" for the user with caching
  */
-export async function getCampaignSheets(userId: string) {
+export function getCampaignSheets(userId: string): Promise<any[]> {
+  const active = campaignLoads.get(userId);
+  if (active) return active;
+  const load = loadCampaignSheets(userId).finally(() => campaignLoads.delete(userId));
+  campaignLoads.set(userId, load);
+  return load;
+}
+
+/** Reads a sheet only when it changed since the last time. */
+async function leadsForList(userId: string, file: { id: string; modifiedTime?: string | null }) {
+  const key = `${userId}:${file.id}`;
+  const cached = leadsCache.get(key);
+  if (cached && file.modifiedTime && sheetVersions.get(key) === file.modifiedTime) return cached.data;
+  if (cached) cached.expiry = 0;
+  // Two attempts only: one busy sheet must not keep the whole list waiting.
+  const leads = await getSheetLeads(userId, file.id, 2);
+  if (file.modifiedTime) sheetVersions.set(key, file.modifiedTime);
+  return leads;
+}
+
+async function loadCampaignSheets(userId: string): Promise<any[]> {
   const cached = campaignsCache.get(userId);
   if (cached && Date.now() < cached.expiry) {
     return cached.data;
@@ -269,15 +295,30 @@ export async function getCampaignSheets(userId: string) {
     const auth = await getAuthenticatedClient(userId);
     const drive = google.drive({ version: 'v3', auth });
 
-    const res = await drive.files.list({
+    const generation = cacheGeneration;
+    const res = await withGoogleRetry(() => drive.files.list({
       q: "name contains 'Live CRM Tracker - ' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false",
       fields: 'files(id, name, createdTime, modifiedTime)',
       orderBy: 'createdTime desc',
-      pageSize: 20,
-    });
+      pageSize: 30,
+    }), 3);
 
     const files = res.data.files || [];
     const campaigns: any[] = [];
+
+    // Read four sheets at a time. One after another took minutes with many campaigns.
+    const loaded = new Map<string, any[] | null>();
+    const waiting = files.filter((file) => file.id && file.name);
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      for (let file = waiting.shift(); file; file = waiting.shift()) {
+        try {
+          loaded.set(file.id!, await leadsForList(userId, { id: file.id!, modifiedTime: file.modifiedTime ?? null }));
+        } catch (err: any) {
+          logger.warn(`Error reading sheet ${file.id}: ${err.message}`);
+          loaded.set(file.id!, null);
+        }
+      }
+    }));
 
     for (const file of files) {
       if (!file.name || !file.id) continue;
@@ -288,14 +329,8 @@ export async function getCampaignSheets(userId: string) {
         name = parts.slice(1, parts.length - 1).join(' - ') || parts.slice(1).join(' - ');
       }
 
-      let rows: any[] = [];
-      let errorOccurred = false;
-      try {
-        rows = await getSheetLeads(userId, file.id);
-      } catch (err: any) {
-        logger.warn(`Error reading sheet ${file.id}: ${err.message}`);
-        errorOccurred = true;
-      }
+      const rows = loaded.get(file.id) || [];
+      const errorOccurred = !loaded.get(file.id);
 
       const count = (test: (lead: any) => unknown) => rows.filter((lead) => test(lead)).length;
       const hasEmail = (lead: any) => lead.email && lead.email !== 'N/A';
@@ -385,7 +420,8 @@ export async function getCampaignSheets(userId: string) {
       });
     }
 
-    campaignsCache.set(userId, { data: campaigns, expiry: Date.now() + 20000 }); // Cache for 20s
+    // Not cached when a row changed during loading, or the old numbers would stay visible.
+    if (generation === cacheGeneration) campaignsCache.set(userId, { data: campaigns, expiry: Date.now() + 20000 });
     return campaigns;
   } catch (err: any) {
     logger.error(`Error fetching campaign sheets: ${err.message}`);
@@ -398,7 +434,7 @@ export async function getCampaignSheets(userId: string) {
 /**
  * Retrieves leads from a specific spreadsheet with smart caching
  */
-export async function getSheetLeads(userId: string, spreadsheetId: string) {
+export async function getSheetLeads(userId: string, spreadsheetId: string, attempts = 5) {
   // Keyed by user as well: a cached sheet must never be served to someone else.
   const cacheKey = `${userId}:${spreadsheetId}`;
   const cached = leadsCache.get(cacheKey);
@@ -412,6 +448,7 @@ export async function getSheetLeads(userId: string, spreadsheetId: string) {
 
     const res = await withGoogleRetry(() =>
       sheets.spreadsheets.values.get({ spreadsheetId, range: 'Sheet1!A2:AL' }),
+      attempts,
     );
 
     const rows = res.data.values || [];

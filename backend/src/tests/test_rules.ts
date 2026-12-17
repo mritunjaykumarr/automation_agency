@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 async function main() {
   const { rankBusinessEmails, extractEmailsFromText, parseHtmlSignals, isIgnoredWebsite, chooseCompanyName } = require('../services/scraperExtraction') as typeof import('../services/scraperExtraction');
   const { generateLeadQueries, generateDorkQueries } = require('../services/dorkGenerator') as typeof import('../services/dorkGenerator');
+  const { looksLikeArticle } = require('../services/prospectFilter') as typeof import('../services/prospectFilter');
+  const { emailProblems, greetingFor } = require('../services/emailTemplate') as typeof import('../services/emailTemplate');
   const { toCsv } = require('../services/leadStore') as typeof import('../services/leadStore');
   const { isReadyToSend } = require('../services/googleSheetsService') as typeof import('../services/googleSheetsService');
   const { GmailMonitor } = require('../workers/gmailMonitor') as typeof import('../workers/gmailMonitor');
@@ -33,6 +35,30 @@ async function main() {
     assert.ok(extractEmailsFromText(parseHtmlSignals('<p>info&#64;acme&#46;com</p>', site).visibleText).includes('info@acme.com')));
   await test('company names are decoded', () => assert.equal(chooseCompanyName(['Smith &amp; Sons']), 'Smith & Sons'));
   await test('directories are not treated as businesses', () => assert.ok(isIgnoredWebsite('https://www.yell.com/x')));
+
+  await test('blocked pages and lists are not company names', () => {
+    for (const name of ['Checking your browser', 'List of Online Stores', '403 Forbidden']) assert.equal(chooseCompanyName([name]), null, name);
+    assert.equal(chooseCompanyName(['Home Comforts Ltd']), 'Home Comforts Ltd');
+  });
+  await test('a general address is preferred over jobs or accounts', () =>
+    assert.equal(rankBusinessEmails([
+      { email: 'job@acme.example', source: 'mailto', pageUrl: `${site}contact` }, { email: 'hello@acme.example', source: 'visible-text', pageUrl: site },
+    ], site)[0], 'hello@acme.example'));
+  await test('articles and rankings are recognised', () => {
+    for (const title of ['Top 10 online stores', '25 best dentists in the UK', 'E-commerce market size 2026', 'List of shops']) assert.ok(looksLikeArticle({ title }), title);
+    for (const title of ['Bright Dental | Dentist in Leeds', 'Best Plumbing Ltd', 'The Toy Shop']) assert.ok(!looksLikeArticle({ title }), title);
+  });
+  await test('unprofessional emails are refused, good ones accepted', () => {
+    const good = ['I was looking at your site and saw that you repair boilers in Leeds. On a phone, the only way to ask for a visit is to call during the day.', 'Some people look for help in the evening and may choose a company where they can send a request. I build simple request forms for small firms, so you would not miss these enquiries.', 'Would a 10-minute call next week be useful?'];
+    assert.deepEqual(emailProblems('Evening enquiries on your site', good), []);
+    assert.ok(emailProblems('RE: hello', good).length > 0);
+    assert.ok(emailProblems('Quick idea', ['I hope this email finds you well.', ...good.slice(1)]).length > 0);
+    assert.ok(emailProblems('Quick idea', [good[0]!, 'We have already prepared a design for your site!', good[2]!]).length > 0);
+  });
+  await test('greetings read naturally', () => {
+    assert.equal(greetingFor('Bright Dental Ltd.'), 'Hi Bright Dental team,');
+    assert.equal(greetingFor('The very long title of a page that is not really a name'), 'Hello,');
+  });
 
   const queries = generateLeadQueries(['Dentist', 'Plumber'], ['United Kingdom', 'Canada']);
   await test('local business searches come first and mix keywords and countries', () =>
