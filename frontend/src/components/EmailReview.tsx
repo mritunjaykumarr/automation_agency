@@ -20,16 +20,24 @@ interface Props {
   onApproved: () => void;
 }
 
-const FONT = "font-family: -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; color: #1f2937; line-height: 1.6; font-size: 15px;";
+const FONT = "font-family: Arial, Helvetica, sans-serif; color: #222222; line-height: 1.6; font-size: 15px; max-width: 600px;";
 
+// Links are shown as plain addresses while editing and turned back into links on save.
 function toText(html: string): string {
   const doc = new DOMParser().parseFromString(html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div)>/gi, '\n\n'), 'text/html');
-  return (doc.body.textContent || '').split('\n').map((line) => line.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  doc.querySelectorAll('a[href]').forEach((link) => {
+    const href = link.getAttribute('href') || '';
+    const label = link.textContent || '';
+    const showsAddress = !/^https?:/i.test(href) || href.toLowerCase().includes(label.toLowerCase());
+    link.textContent = !/^https?:/i.test(href) ? label : showsAddress ? href : `${label}: ${href}`;
+  });
+  return (doc.body.textContent || '').split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function toHtml(text: string): string {
-  const escaped = text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c] as string);
-  const paragraphs = escaped.split(/\n{2,}/).map((p) => `<p style="margin-bottom: 14px;">${p.replace(/\n/g, '<br/>')}</p>`);
+  const escaped = text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
+  const linked = escaped.replace(/https?:\/\/[^\s<]*[^\s<.,;:)]/g, (url) => `<a href="${url}" style="color: #1a56db;">${url}</a>`);
+  const paragraphs = linked.split(/\n{2,}/).map((p) => `<p style="margin: 0 0 14px;">${p.replace(/\n/g, '<br/>')}</p>`);
   return `<div style="${FONT}">${paragraphs.join('')}</div>`;
 }
 

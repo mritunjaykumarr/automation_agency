@@ -70,6 +70,8 @@ const leadsCache = new Map<string, CacheEntry<any[]>>();
 const campaignsCache = new Map<string, CacheEntry<any[]>>();
 // The version of a sheet that leadsCache holds (Google Drive's modifiedTime)
 const sheetVersions = new Map<string, string>();
+// Which lead a sheet row belongs to, to copy its status to My Leads
+const rowEmails = new Map<string, string>();
 // Loads in progress, so several screens asking at once cause one load
 const campaignLoads = new Map<string, Promise<any[]>>();
 let cacheGeneration = 0;
@@ -189,7 +191,7 @@ function buildLeadRow(lead: any): (string | number)[] {
  */
 export class SheetLeadWriter {
   private queue: any[] = [];
-  private nextRow = 2; // Row 1 is the header.
+  private nextRow: number;
   private working: Promise<void> = Promise.resolve();
   private timer: NodeJS.Timeout | null = null;
 
@@ -198,7 +200,10 @@ export class SheetLeadWriter {
     private spreadsheetId: string,
     private log: (message: string) => void,
     private flushMs = 4000,
-  ) {}
+    startRow = 2, // Row 1 is the header.
+  ) {
+    this.nextRow = startRow;
+  }
 
   public add(lead: any) {
     this.queue.push(lead);
@@ -499,6 +504,9 @@ export async function getSheetLeads(userId: string, spreadsheetId: string, attem
       };
     });
 
+    for (const lead of leads) {
+      if (lead.email.includes('@')) rowEmails.set(`${cacheKey}:${lead.sheet_row_index}`, lead.email.toLowerCase().trim());
+    }
     leadsCache.set(cacheKey, { data: leads, expiry: Date.now() + 30000 }); // Cache for 30s
     return leads;
   } catch (err: any) {
@@ -509,6 +517,28 @@ export async function getSheetLeads(userId: string, spreadsheetId: string, attem
       return stale.data;
     }
     throw err;
+  }
+}
+
+const STATUS_COLUMNS: Record<string, string> = {
+  K: 'ai_analysis_status', L: 'email_generation_status', M: 'email_status', O: 'sent_time',
+  X: 'reply_status', Z: 'ai_reply_status', AE: 'meeting_status', AH: 'error_message',
+};
+
+/** Keeps the status in My Leads equal to the sheet. A failure here never stops a step. */
+async function copyStatusToLead(userId: string, email: string | undefined, updates: { range: string; values: any[][] }[]) {
+  if (!email) return;
+  const patch: Record<string, unknown> = {};
+  for (const { range, values } of updates) {
+    const column = STATUS_COLUMNS[range];
+    if (column) patch[column] = values[0]?.[0] || null;
+  }
+  if (Object.keys(patch).length === 0) return;
+  try {
+    const { error } = await supabase.from('leads').update(patch).eq('user_id', userId).eq('email', email);
+    if (error) logger.warn(`[LeadStatus] ${error.message}`);
+  } catch (err: any) {
+    logger.warn(`[LeadStatus] ${err.message}`);
   }
 }
 
@@ -540,6 +570,7 @@ export async function updateSheetRowColumns(
     );
 
     invalidateSheetCache(spreadsheetId);
+    await copyStatusToLead(userId, rowEmails.get(`${userId}:${spreadsheetId}:${rowIndex}`), updates);
   } catch (err: any) {
     logger.error(`Error updating sheet ${spreadsheetId} row ${rowIndex}:`, err.message);
     throw err;

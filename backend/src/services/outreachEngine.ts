@@ -161,6 +161,7 @@ ABSOLUTE RULES:
 - NEVER fabricate: traffic, revenue, customers, years in business, technology, app users, SEO rankings, conversion rates, company size, awards, clients, business problems, technical issues, or personal info.
 - If a value cannot be verified from the website text or search evidence, use "Not available".
 - Traffic: never invent numbers. The business rule threshold is ${TRAFFIC_THRESHOLD.value} ${TRAFFIC_THRESHOLD.unit} (enabled=${TRAFFIC_THRESHOLD.enabled}). If reliable traffic data is unavailable, set trafficStatus="unknown" and do NOT assume the threshold was crossed.
+- The sender is a small agency that serves small and medium businesses. If this is a well-known large corporation, trade association, charity, government body, directory, news site, or itself an agency selling the same services, set noStrongOpportunity=true, recommendedService="none", and say so in serviceReason.
 - Choose ONE primary opportunity. Do not pitch multiple services.
 - If the website, SEO and mobile presence all appear strong and no genuine opportunity exists, set noStrongOpportunity=true and recommendedService="none".
 - Every websiteIssue/seoObservation must be a concrete, verifiable observation, not a generic claim.

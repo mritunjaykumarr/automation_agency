@@ -1,10 +1,11 @@
 import { Router, Response } from 'express';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
-import { countLeads, exportLeads, importLeads, leadStats, listLeads } from '../services/leadStore';
+import { countLeads, exportLeads, importLeads, leadStats, listLeads, pickLeads, removeLeads, syncStatuses } from '../services/leadStore';
 import { getCampaignSheets, getSheetLeads } from '../services/googleSheetsService';
 import { isIgnoredWebsite, normalisePhone, registrableDomain } from '../services/scraperExtraction';
 import { getTenantProfile, invalidateProfileCache } from '../utils/tenantConfig';
 import { greetingFor, outreachHtml } from '../services/emailTemplate';
+import { findRows, getLeadActionState, startLeadAction, stopLeadAction, type LeadAction } from '../services/leadActions';
 import { supabase } from '../services/supabase';
 import { logger } from '../utils/logger';
 
@@ -52,6 +53,7 @@ router.get('/stats', handle(async (req, res, userId) => {
 router.post('/import', handle(async (_req, res, userId) => {
   const value = (cell: unknown) => (cell && cell !== 'N/A' ? String(cell).trim() : '');
   const leads = [];
+  const statusRows: any[] = [];
   let unreadable = 0;
   for (const campaign of await getCampaignSheets(userId)) {
     let rows: any[];
@@ -61,6 +63,7 @@ router.post('/import', handle(async (_req, res, userId) => {
       unreadable++;
       continue;
     }
+    statusRows.push(...rows);
     for (const row of rows) {
       const website = value(row.website);
       if (row.search_keyword === 'Test Mode Sandbox' || (website && isIgnoredWebsite(website))) continue;
@@ -84,7 +87,53 @@ router.post('/import', handle(async (_req, res, userId) => {
     }
   }
   const result = await importLeads(userId, leads);
+  await syncStatuses(userId, statusRows);
   res.json({ ...result, unreadable });
+}) as any);
+
+// ---- Outreach steps for picked leads ----
+const idsFrom = (req: AuthenticatedRequest): string[] | null =>
+  Array.isArray(req.body?.ids) ? req.body.ids.filter((id: unknown) => typeof id === 'string' && /^[\w-]{1,40}$/.test(id)).slice(0, 500) : null;
+
+router.get('/action', handle(async (_req, res, userId) => {
+  res.json({ state: getLeadActionState(userId) });
+}) as any);
+
+router.post('/action', handle(async (req, res, userId) => {
+  const action = req.body?.action as LeadAction;
+  if (!['analyze', 'write', 'send'].includes(action)) return res.status(400).json({ error: 'Unknown step' });
+  const ids = idsFrom(req);
+  // "Everything" has to be asked for, so a missing list can never mean all leads.
+  if (!ids && req.body?.all !== true) return res.status(400).json({ error: 'Choose at least one lead' });
+  const leads = await pickLeads(userId, ids, { type: text(req.body?.type), search: text(req.body?.search) });
+  if (leads.length === 0) return res.status(400).json({ error: 'Choose at least one lead' });
+  try {
+    return res.json({ state: startLeadAction(userId, leads, action) });
+  } catch (err: any) {
+    return res.status(err.status || 500).json({ error: err.message });
+  }
+}) as any);
+
+router.post('/action/stop', handle(async (_req, res, userId) => {
+  await stopLeadAction(userId);
+  res.json({ state: getLeadActionState(userId) });
+}) as any);
+
+router.post('/remove', handle(async (req, res, userId) => {
+  const ids = idsFrom(req) || [];
+  if (ids.length === 0) return res.status(400).json({ error: 'Choose at least one lead' });
+  await removeLeads(userId, ids);
+  return res.json({ removed: ids.length });
+}) as any);
+
+// The written email of one lead, for reading and editing
+router.get('/:id/email', handle(async (req, res, userId) => {
+  const [lead] = await pickLeads(userId, [String(req.params.id)], {});
+  if (!lead?.email) return res.status(400).json({ error: 'This lead has no email address' });
+  const email = String(lead.email).toLowerCase();
+  const found = (await findRows(userId, [{ ...lead, email }])).rows.get(email);
+  if (!found) return res.status(409).json({ error: 'The Google Sheet with this email could not be read. Try again in a minute.' });
+  return res.json({ campaignId: found.campaignId, lead: found.row });
 }) as any);
 
 // ---- The sender details shown in every email ----

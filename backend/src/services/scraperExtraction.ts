@@ -548,6 +548,18 @@ export function chooseCompanyName(values: Array<string | null | undefined>): str
   return null;
 }
 
+/** A name fit to show and to write to. Page titles such as "About Us" become the domain. */
+export function displayName(name: string | null | undefined, website: string | null | undefined): string {
+  return chooseCompanyName([name]) ?? (website ? registrableDomain(website) : '') ?? '';
+}
+
+/** Press, jobs, legal and similar addresses: nobody there can answer a business offer. */
+export function isDepartmentAddress(email: string): boolean {
+  return /^(press|media|pr|careers?|jobs?|hr|recruitment|recruiting|recruiter|vacancies|privacy|legal|dpo|gdpr|compliance|abuse|security|investors?|ir)([._-]|$)/i.test(
+    email.split('@')[0] || '',
+  );
+}
+
 export interface HtmlSignals {
   title: string;
   visibleText: string;
