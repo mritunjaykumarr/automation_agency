@@ -40,11 +40,11 @@ export function SetupChecklist({ always = false }: { always?: boolean }) {
   if (checks.length === 0 || (done && !always)) return null;
 
   return (
-    <section className={`rounded-2xl border p-5 ${done ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-amber-500/30 bg-amber-500/5'}`}>
-      <h2 className="text-sm font-bold text-white">{done ? 'Everything is connected' : 'Finish the setup'}</h2>
-      <ul className="mt-3 grid gap-3 sm:grid-cols-2">
+    <section className={`desk-panel border-l-4 px-5 py-4 ${done ? '!border-l-[#1D6E44]' : '!border-l-[#A0600A]'}`}>
+      <h2 className="text-[15px] font-semibold">{done ? 'Everything is connected' : 'Finish the setup'}</h2>
+      <ul className="mt-2.5 grid gap-2.5 sm:grid-cols-2">
         {checks.map((check) => (
-          <li key={check.id} className="flex gap-2.5 text-xs">
+          <li key={check.id} className="flex gap-2.5 text-[13.5px]">
             {check.ok ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" /> : <Circle className="h-4 w-4 shrink-0 text-amber-400" />}
             <div>
               <div className={check.ok ? 'text-zinc-400' : 'font-semibold text-white'}>

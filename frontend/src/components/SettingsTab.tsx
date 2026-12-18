@@ -83,8 +83,8 @@ export function SettingsTab() {
             <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/35 p-6">
               <h2 className="text-lg font-bold text-white">Email preview</h2>
               <p className="mt-1 text-sm text-zinc-400">An example for an invented business. Real emails are written for each lead.</p>
-              <div className="mt-5 overflow-hidden rounded-xl bg-white">
-                <p className="border-b border-zinc-200 px-5 py-3 text-sm font-semibold text-zinc-900">{preview.subject}</p>
+              <div className="mt-5 overflow-hidden rounded-xl bg-[#ffffff]">
+                <p className="border-b border-zinc-800 px-5 py-3 text-sm font-semibold text-zinc-100">{preview.subject}</p>
                 <iframe title="Email preview" sandbox="" srcDoc={`<body style="margin:20px">${preview.html}</body>`} className="h-[560px] w-full" />
               </div>
             </section>
