@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Download, FileSpreadsheet, Loader2, Mail, Phone, RefreshCw, Search, Users } from 'lucide-react';
+import { ArrowUpRight, Download, FileSpreadsheet, Loader2, Mail, Phone, RefreshCw, Search } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import { socket } from '../lib/socket';
 import { api, BACKEND_URL } from '../lib/api';
@@ -224,10 +224,8 @@ export function MyLeads({ onStart }: { onStart: () => void }) {
       <div className="p-5 sm:p-6 border-b border-zinc-800/70 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h2 className="flex items-center gap-2 text-lg font-bold text-white">
-              <Users className="h-5 w-5 text-emerald-300" /> My Leads
-            </h2>
-            <p className="mt-1 text-xs text-zinc-400">Every business found so far, from all runs.</p>
+            <h2 className="text-[17px] font-semibold text-white">{counts.total} leads</h2>
+            <p className="mt-0.5 text-[13.5px] text-zinc-400">From every search you have run.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={importSheets} disabled={importing} className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-950/60 px-3 py-2 text-xs font-bold text-zinc-200 hover:text-white hover:border-zinc-600 disabled:opacity-50 cursor-pointer">
@@ -329,7 +327,7 @@ export function MyLeads({ onStart }: { onStart: () => void }) {
                   <input type="checkbox" aria-label={`Select ${lead.business_name || lead.email}`} checked={allMatching || picked.has(lead.id)} onChange={(e) => pick([lead.id], e.target.checked)} className="h-4 w-4 accent-violet-500 cursor-pointer" />
                 </td>
                 <td className="max-w-[240px] px-5 py-3">
-                  <div className="font-semibold text-zinc-100">{lead.business_name || 'Unknown business'}</div>
+                  <div className="min-w-[180px] font-semibold text-zinc-100">{lead.business_name || 'Unknown business'}</div>
                   <div className="mt-0.5 text-[11px] text-zinc-500">{lead.address || lead.country}</div>
                 </td>
                 <td className="whitespace-nowrap px-5 py-3">

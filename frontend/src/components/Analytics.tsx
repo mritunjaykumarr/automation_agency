@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, BarChart3, Loader2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
 import { api } from '../lib/api';
 import type { Campaign } from './CollectedData';
@@ -83,7 +83,7 @@ export function Analytics({ onStart }: { onStart: () => void }) {
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between">
-        <h2 className="flex items-center gap-2 text-lg font-bold text-white"><BarChart3 className="h-5 w-5 text-violet-300" /> Analytics</h2>
+        <h2 className="text-[17px] font-semibold text-white">All campaigns</h2>
         <button type="button" onClick={() => { setLoading(true); void load(); }} aria-label="Refresh analytics" className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2 text-zinc-300 hover:text-white cursor-pointer"><RefreshCw className="h-4 w-4" /></button>
       </div>
 

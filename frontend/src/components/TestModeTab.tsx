@@ -336,27 +336,11 @@ export function TestModeTab({ session }: TestModeTabProps) {
       <motion.div
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
-        className="p-6 rounded-2xl border border-violet-500/30 bg-gradient-to-r from-violet-950/40 via-zinc-900/60 to-indigo-950/40 backdrop-blur-xl shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
+        className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
       >
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-violet-500/20 text-violet-300 border border-violet-500/30">
-              Interactive Test Mode
-            </span>
-            <span className="flex items-center gap-1 text-[11px] text-emerald-400 font-medium">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
-              Live Sandbox Ready
-            </span>
-          </div>
-          <h2 className="text-2xl font-black tracking-tight text-white flex items-center gap-2">
-            <Zap className="h-6 w-6 text-violet-400" />
-            End-to-End Cold Outreach & Meeting Booking Sandbox
-          </h2>
-          <p className="text-xs text-zinc-400 max-w-2xl">
-            Test the entire outreach lifecycle: specify any target email and website to scrape, generate a personalized email with Founder Mrityy Dev &{' '}
-            <span className="text-violet-300 underline decoration-violet-500">mritify.online</span>, track in Google Sheets, and verify real or simulated reply handling with instant Calendly booking.
-          </p>
-        </div>
+        <p className="max-w-[70ch] text-[14px] text-zinc-300">
+          Send one real email to an inbox you can open, using a website you choose. Then test what happens when they reply and book a call. Nothing here touches your real leads.
+        </p>
 
         {dispatchResult && (
           <button
@@ -652,7 +636,7 @@ export function TestModeTab({ session }: TestModeTabProps) {
                   </div>
 
                   {showEmailPreview && (
-                    <div className="p-4 rounded-xl bg-white text-zinc-900 shadow-inner max-h-64 overflow-y-auto border border-zinc-300">
+                    <div className="p-4 rounded-xl bg-[#ffffff] text-[#1b1f27] max-h-64 overflow-y-auto border border-zinc-700">
                       <div
                         className="prose prose-sm max-w-none text-xs"
                         dangerouslySetInnerHTML={{ __html: dispatchResult.body }}
