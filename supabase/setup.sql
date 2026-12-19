@@ -172,11 +172,34 @@ CREATE TABLE IF NOT EXISTS public.allowed_users (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- ---------- Email warm-up --------------------------------------------
+-- One row per warm-up email sent between members, with where it landed.
+CREATE TABLE IF NOT EXISTS public.warmup_messages (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sender_user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    recipient_user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    from_email TEXT NOT NULL,
+    to_email TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    rfc_message_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'sent',
+    rescued BOOLEAN NOT NULL DEFAULT FALSE,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    checked_at TIMESTAMPTZ,
+    recipient_thread_id TEXT,
+    reply_due_at TIMESTAMPTZ,
+    replied_at TIMESTAMPTZ,
+    reply_rfc_id TEXT,
+    reply_status TEXT
+);
+CREATE INDEX IF NOT EXISTS warmup_messages_sender_idx ON public.warmup_messages (sender_user_id, sent_at DESC);
+CREATE INDEX IF NOT EXISTS warmup_messages_recipient_idx ON public.warmup_messages (recipient_user_id, status);
+
 -- ---------- Row level security and triggers --------------------------
 DO $$
 DECLARE t TEXT;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['user_tokens','leads','raw_email_records','campaigns','user_settings','user_profiles','allowed_users'] LOOP
+    FOREACH t IN ARRAY ARRAY['user_tokens','leads','raw_email_records','campaigns','user_settings','user_profiles','allowed_users','warmup_messages'] LOOP
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
     END LOOP;
 

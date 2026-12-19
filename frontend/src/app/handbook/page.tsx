@@ -21,6 +21,7 @@ const SECTIONS: { id: string; title: string }[] = [
   { id: 'campaigns', title: 'Campaigns and Google Sheets' },
   { id: 'results', title: 'Results' },
   { id: 'test', title: 'Test mode' },
+  { id: 'warmup', title: 'Warm-up' },
   { id: 'team', title: 'Settings and team access' },
   { id: 'privacy', title: 'Your data and Google permissions' },
   { id: 'trouble', title: 'Fixing common problems' },
@@ -242,6 +243,19 @@ export default function HandbookPage() {
 
             <Section id="test" title="Test mode">
               <p>Test mode lets you try every step on one business before you write to real leads. Enter an inbox you can open, such as your own Gmail, and any website. The app researches that website, writes an email and sends it to your inbox. You can then reply to it to see how replies and booking links are handled. Your real leads are not touched.</p>
+            </Section>
+
+            <Section id="warmup" title="Warm-up">
+              <p>A new address that suddenly sends cold emails often lands in spam. Warm-up builds trust first, by having the accounts in this app send each other everyday emails.</p>
+              <ol>
+                <li>Open <em>Warm-up</em> and click <em>Switch on</em>. At least two accounts in the app need it switched on, for example your domain address and one or two of your Gmail accounts.</li>
+                <li>Each account sends a few short, normal-looking emails a day to the others, from its chosen From address. It starts at 3 a day and adds one a day, up to the limit you set (12 by default).</li>
+                <li>Every 5 minutes, each receiving Gmail finds those exact emails. Any that landed in spam are moved to the inbox, all are marked read, and some are marked important.</li>
+                <li>About half get a short reply in the same thread, 15 minutes to 2 hours later. The sender&rsquo;s Gmail rescues and reads the reply too.</li>
+              </ol>
+              <p>The page shows where each email landed: inbox, spam or never arrived. That doubles as a daily inbox test. When most emails land in the inbox for a week or two, raise your cold-email limit slowly.</p>
+              <p>Warm-up only reads the warm-up emails it sent, found by their exact message ID. Warm-up emails don&rsquo;t count towards your cold-email limit. <em>Send one now</em> sends a single warm-up email straight away so you can check it works.</p>
+              <Note>Warm-up between your own accounts helps most with Gmail. Adding free Outlook or Yahoo accounts, and real replies from real people, helps more. It cannot make up for missing SPF, DKIM or DMARC records.</Note>
             </Section>
 
             <Section id="team" title="Settings and team access">

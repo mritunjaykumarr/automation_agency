@@ -9,7 +9,7 @@
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "lint": "eslint src/**/*.ts",
     "format": "prettier --write src/**/*.ts",
-    "test": "ts-node --transpile-only src/tests/test_scraper_extraction.ts && ts-node --transpile-only src/tests/test_rules.ts && ts-node --transpile-only src/tests/test_full_run.ts",
+    "test": "ts-node --transpile-only src/tests/test_scraper_extraction.ts && ts-node --transpile-only src/tests/test_rules.ts && ts-node --transpile-only src/tests/test_warmup.ts && ts-node --transpile-only src/tests/test_full_run.ts",
     "test:scraper": "ts-node --transpile-only src/tests/test_scraper_extraction.ts",
     "typecheck": "tsc --noEmit",
     "setup:browser": "playwright install chromium"
