@@ -1,6 +1,7 @@
 'use client';
 
 import { AccessManager } from './AccessManager';
+import { SenderPicker } from './SenderSettings';
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
@@ -54,6 +55,7 @@ export function SettingsTab({ owner = false }: { owner?: boolean }) {
   return (
     <div className="space-y-5">
       <SetupChecklist always />
+      <section className="desk-panel p-6"><SenderPicker /></section>
       {owner && <AccessManager />}
       {notice && (
         <p role={notice.ok ? 'status' : 'alert'} className={`rounded-xl border px-4 py-3 text-sm ${notice.ok ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100' : 'border-red-900/40 bg-red-950/40 text-red-200'}`}>{notice.text}</p>

@@ -157,7 +157,7 @@ export function LandingPage({ onStart }: { onStart: () => void }) {
     {
       title: 'Pick, research, write, send',
       text: 'Every lead from every search sits in one list. Tick the ones you want and take them through three steps in order. Each status tells you exactly where a lead stands.',
-      points: ['Filter by email, phone, no website, ready or sent', 'Edit any email before approving it', 'Export to CSV whenever you need'],
+      points: ['Filter by email, phone, no website, ready or sent', 'Edit any email before approving it', 'Send from your Gmail or an address on your own domain'],
       visual: <MiniLeads />,
     },
     {
