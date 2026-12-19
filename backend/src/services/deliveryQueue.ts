@@ -239,6 +239,16 @@ class DeliveryQueue {
           this.hold(userId, state, campaignId, error.userFriendlyReason, account.emailsSentToday);
           return;
         }
+        if (error.category === 'SENDER_NOT_READY') {
+          // The chosen From address can't be used: stop before anything goes out from the wrong address.
+          await setRow('Pending', 'Not Sent');
+          const campaigns = new Set([campaignId, ...state.queue.map((q) => q.campaignId)]);
+          state.queue = [];
+          state.activeRun = null;
+          for (const id of campaigns) this.emitProgress(userId, id, 'Failed', { reason: error.userFriendlyReason });
+          io.to(userId).emit('sender:not_ready', { message: error.userFriendlyReason });
+          return;
+        }
         if (error.isFatalForAccount) {
           // Gmail is disconnected: stop now. This used to mark every remaining lead "Failed".
           await setRow('Pending', 'Not Sent');

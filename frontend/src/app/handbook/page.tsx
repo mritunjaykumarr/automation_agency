@@ -124,7 +124,14 @@ export default function HandbookPage() {
                 <Term name="Business address">Required in business emails to the US and Canada. It appears in small print at the bottom.</Term>
               </dl>
               <p>The preview on the right shows exactly how the signature will look.</p>
-              <h3>3. Check the setup box</h3>
+              <h3>3. Choose the address your emails come from</h3>
+              <p>Right after you sign in, the app asks <em>Which address should your emails come from?</em> The list shows your Gmail itself and every address you have added in Gmail under <em>Settings, Accounts, Send mail as</em>, for example <code>info@yourdomain.com</code>. You can change it any time in <em>Settings</em>, under <em>Send emails from</em>.</p>
+              <ul>
+                <li>Only addresses Gmail has confirmed are offered. A new address appears after you click the link in the confirmation email Google sends to it. Then click <em>Refresh list</em>.</li>
+                <li>Before every send, the app checks the address is still confirmed in your Gmail. If it isn&rsquo;t, sending stops and a red notice tells you, so nothing goes out from the wrong address.</li>
+                <li><em>Replies go to</em> sets where answers land. The app notices replies only when they arrive in this Gmail inbox, so if mail to your domain address goes to another mailbox, choose your Gmail here or forward that address to it.</li>
+              </ul>
+              <h3>4. Check the setup box</h3>
               <p>The <em>Finish the setup</em> box on Find leads lists anything still missing, such as the search key or the Gmail connection, and how to fix it. When everything is ready, it turns green.</p>
             </Section>
 
@@ -198,7 +205,7 @@ export default function HandbookPage() {
 
             <Section id="sending" title="Sending">
               <ul>
-                <li>Emails go from your own Gmail account, so replies come straight to your inbox and the email appears in your Sent folder.</li>
+                <li>Emails go through your own Gmail account, from the address you chose in <em>Settings</em>: your Gmail or one of its confirmed <em>Send mail as</em> addresses. Each email appears in your Gmail Sent folder.</li>
                 <li>Only emails marked <em>Ready to send</em> are ever sent, and each lead gets the first email once.</li>
                 <li><strong>Daily limit:</strong> 5 emails per 24 hours by default. A new Gmail account that suddenly sends many cold emails gets flagged as spam, so raise the limit slowly as your account builds a history.</li>
                 <li><strong>Gap between emails:</strong> 30 seconds by default, so they don&rsquo;t leave in one burst.</li>
@@ -250,8 +257,8 @@ export default function HandbookPage() {
             <Section id="privacy" title="Your data and Google permissions">
               <p>Google asks you to allow these permissions when you sign in. This is what each one is used for:</p>
               <dl>
-                <Term name="Send email">Sends the emails you approve, from your Gmail.</Term>
-                <Term name="Read email">Finds replies and bounces from your leads. Other emails are not read or stored.</Term>
+                <Term name="Send email">Sends the emails you approve, from your Gmail or the Send mail as address you chose.</Term>
+                <Term name="Read email">Finds replies and bounces from your leads, and lists your Send mail as addresses so you can pick one. Other emails are not read or stored.</Term>
                 <Term name="Modify email">Marks those replies as read once they are handled. Nothing is deleted.</Term>
                 <Term name="Google Sheets">Creates and updates one sheet per campaign.</Term>
                 <Term name="Google Drive (view only)">Finds your existing campaign sheets.</Term>
@@ -266,6 +273,7 @@ export default function HandbookPage() {
                 <Term name="The page takes a minute to open">The server sleeps when nobody uses it for a while and needs up to a minute to wake up. While it sleeps, it can&rsquo;t send emails or check replies.</Term>
                 <Term name="“Search stopped: no search credits left”">The search service account is out of credits. Once credits are added, start the search again.</Term>
                 <Term name="Reconnect Google banner">Google ended the app&rsquo;s access, often after a password change. Click <em>Reconnect Google</em> and allow all permissions again.</Term>
+                <Term name="“No longer a confirmed Send mail as address”">The From address you chose was removed or unconfirmed in Gmail. Pick another one in Settings, or add it again in Gmail and confirm it.</Term>
                 <Term name="Few emails found">This is normal for small local businesses. Try <em>Thorough</em>, or business types that usually list an email, such as clinics, accountants and law firms.</Term>
                 <Term name="An email shows “Check Gmail”">Look in your Gmail Sent folder. If it isn&rsquo;t there, send it again from My leads.</Term>
                 <Term name="Something else">Open the Activity log on Find leads, take a screenshot, and send it to <a href={`mailto:${SUPPORT}`}>{SUPPORT}</a>.</Term>

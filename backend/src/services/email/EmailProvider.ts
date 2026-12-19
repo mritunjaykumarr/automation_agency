@@ -7,6 +7,7 @@ export type EmailErrorCategory =
   | 'INVALID_RECIPIENT'
   | 'BOUNCE'
   | 'NETWORK_ERROR'
+  | 'SENDER_NOT_READY'
   | 'UNKNOWN_ERROR';
 
 export interface EmailErrorClassification {

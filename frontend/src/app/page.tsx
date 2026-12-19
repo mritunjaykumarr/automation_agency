@@ -15,6 +15,7 @@ import { CountryFlag } from '../components/CountryFlag';
 import { TestModeTab } from '../components/TestModeTab';
 import { LandingPage } from '../components/LandingPage';
 import { NoAccess } from '../components/NoAccess';
+import { SenderPrompt } from '../components/SenderSettings';
 import type { EmailFilterKey } from '../components/insightsTypes';
 
 interface ScraperState {
@@ -74,6 +75,8 @@ export default function Home() {
   const router = useRouter();
   const { user, session, isLoading, logout, loginWithGoogle } = useAuthStore();
   const [googleReconnect, setGoogleReconnect] = useState<{ message: string } | null>(null);
+  const [senderProblem, setSenderProblem] = useState<string | null>(null);
+  const [askSender, setAskSender] = useState(false);
 
   const [scraper, setScraper] = useState<ScraperState>({
     status: 'idle',
@@ -263,6 +266,7 @@ export default function Home() {
       const onBooked = () => setScraper((prev) => ({ ...prev, meetingsBooked: (prev.meetingsBooked || 0) + 1 }));
       const onError = (data: { message: string }) => setScraperError(data.message);
       const onWarning = (data: { message: string }) => setWarning(data.message);
+      const onSenderProblem = (data: { message: string }) => setSenderProblem(data?.message || 'Your From address can no longer be used.');
       const onReconnect = (data: { message: string }) =>
         setGoogleReconnect({ message: data?.message || 'Your Google connection expired. Please reconnect.' });
 
@@ -276,6 +280,7 @@ export default function Home() {
         'lead:replied': onReplied,
         'lead:meeting_booked': onBooked,
         'auth:google_reconnect_required': onReconnect,
+        'sender:not_ready': onSenderProblem,
       };
       for (const [event, listener] of Object.entries(listeners)) socket.on(event, listener);
       socket.connect();
@@ -321,6 +326,21 @@ export default function Home() {
       .catch(() => { if (!cancelled) setAccess({ allowed: true, owner: false, email: '' }); });
     return () => { cancelled = true; };
   }, [session?.access_token]);
+
+  // After sign-in, ask which address emails come from until it has been chosen.
+  useEffect(() => {
+    if (!session?.access_token || !access?.allowed) return;
+    let cancelled = false;
+    fetch(`${BACKEND_URL}/api/sender`, { headers: { Authorization: `Bearer ${session.access_token}` } })
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (data?.choice && !data.choice.chosen) setAskSender(true);
+        if (data && data.currentOk === false) setSenderProblem(`${data.choice.fromEmail} is no longer confirmed in your Gmail, so sending is paused. Choose another From address in Settings.`);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [session?.access_token, access?.allowed]);
 
   if (isLoading) {
     return (
@@ -530,6 +550,15 @@ export default function Home() {
   return (
     <div className="desk flex min-h-screen w-full flex-col">
       <div className="airmail" aria-hidden="true" />
+
+      {senderProblem && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F3D2D4] bg-[#FBE9EA] px-5 py-2.5 text-[14px] text-[#871A22]">
+          <span>{senderProblem}</span>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => { setActiveTab('settings'); setSenderProblem(null); }} className="desk-btn-quiet">Open Settings</button>
+          </div>
+        </div>
+      )}
 
       {googleReconnect && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F1DFC2] bg-[#FAF0DF] px-5 py-2.5 text-[14px] text-[#6F4206]">
@@ -800,6 +829,8 @@ export default function Home() {
           </div>
         </main>
       </div>
+
+      {askSender && <SenderPrompt onClose={() => setAskSender(false)} />}
 
       {/* New search */}
       {showRegionModal && (

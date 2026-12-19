@@ -7,6 +7,7 @@ import {
   EmailErrorClassification,
 } from './EmailProvider';
 import { logger } from '../../utils/logger';
+import { resolveSenderHeaders, SenderNotReadyError } from '../senderIdentity';
 
 /** Line breaks in a header value would let it add extra headers. */
 const oneLine = (value: string) => value.replace(/[\r\n]+/g, ' ').trim();
@@ -160,15 +161,29 @@ export class GmailProvider implements EmailProvider {
    */
   public async sendEmail(options: SendEmailOptions): Promise<SendEmailResult> {
     try {
+      let sender: Awaited<ReturnType<typeof resolveSenderHeaders>>;
+      try {
+        sender = await resolveSenderHeaders(options.userId);
+      } catch (err: any) {
+        if (!(err instanceof SenderNotReadyError)) throw err;
+        logger.warn(`[GmailProvider] Not sending to ${options.toEmail}: ${err.message}`);
+        return {
+          success: false,
+          error: { category: 'SENDER_NOT_READY', isFatalForAccount: true, canRetry: false, userFriendlyReason: err.message, originalError: err },
+        };
+      }
       const authClient = await getAuthenticatedClient(options.userId);
 
       // Build RFC 2822 MIME message with proper header/body delimiter
       const utf8Subject = `=?utf-8?B?${Buffer.from(options.subject || 'Inquiry', 'utf-8').toString('base64')}?=`;
       const headers = [
-        // No From header: Gmail adds the account's real name and address.
+        // Without a chosen address there is no From header and Gmail uses the
+        // account's own name and address. A chosen "Send mail as" address was
+        // checked against Gmail just above.
+        sender.from ? `From: ${oneLine(sender.from)}` : '',
         `To: ${oneLine(options.toEmail)}`,
         `Subject: ${utf8Subject}`,
-        options.replyTo ? `Reply-To: ${oneLine(options.replyTo)}` : '',
+        (options.replyTo || sender.replyTo) ? `Reply-To: ${oneLine(options.replyTo || sender.replyTo || '')}` : '',
         options.inReplyTo ? `In-Reply-To: ${oneLine(options.inReplyTo)}` : '',
         options.inReplyTo ? `References: ${oneLine(options.inReplyTo)}` : '',
         `MIME-Version: 1.0`,

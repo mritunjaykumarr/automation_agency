@@ -145,6 +145,11 @@ let requested: string[] = [];
 const sheets: Record<string, { name: string; rows: any[][] }> = {};
 let sheetErrors = 0;
 const inbox: Row[] = [];
+const sendAsList: Array<{ sendAsEmail: string; displayName?: string; isPrimary?: boolean; isDefault?: boolean; verificationStatus?: string }> = [
+  { sendAsEmail: 'owner@me.example', displayName: 'Owner', isPrimary: true, isDefault: true },
+  { sendAsEmail: 'info@toolout.example', displayName: 'ToolOut Team', verificationStatus: 'accepted' },
+  { sendAsEmail: 'me@pending.example', verificationStatus: 'pending' },
+];
 const sentMail: Array<{ to: string; subject: string; html: string; threadId?: string; raw: string }> = [];
 const markedRead: string[] = [];
 const columnIndex = (letters: string) => [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
@@ -180,6 +185,7 @@ function googleApi(url: URL, init: RequestInit): Response {
     return json({});
   }
   if (p === '/drive/v3/files') return json({ files: Object.entries(sheets).map(([id, s]) => ({ id, name: s.name, createdTime: new Date().toISOString(), modifiedTime: String(JSON.stringify(s.rows).length) })).reverse() });
+  if (p === '/gmail/v1/users/me/settings/sendAs') return json({ sendAs: sendAsList });
   if (p === '/gmail/v1/users/me/messages/send') {
     const raw = Buffer.from(body.raw, 'base64url').toString();
     const [head, content] = raw.split('\r\n\r\n');
@@ -298,6 +304,8 @@ async function main() {
   const { deliveryQueue } = require('../services/deliveryQueue') as typeof import('../services/deliveryQueue');
   const { getSheetLeads, getCampaignSheets, invalidateSheetCache, updateSheetRowColumns } = require('../services/googleSheetsService') as typeof import('../services/googleSheetsService');
   const { GmailMonitor } = require('../workers/gmailMonitor') as typeof import('../workers/gmailMonitor');
+  const { GmailProvider } = require('../services/email/GmailProvider') as typeof import('../services/email/GmailProvider');
+  const { forgetSenderAddresses } = require('../services/senderIdentity') as typeof import('../services/senderIdentity');
 
   let passed = 0;
   const step = async (name: string, work: () => unknown) => {
@@ -496,6 +504,45 @@ async function main() {
     assert.equal(sentMail.at(-1)!.subject, 'Re: Edited');
     await until('count', async () => (await rowOf('office@city-plumb.example')).follow_up_count === 1);
   });
+  await step('emails can be sent from a confirmed "Send mail as" address, and never from an unconfirmed one', async () => {
+    const listed: any = await (await api('/api/sender')).json();
+    assert.deepEqual(listed.addresses.map((a: any) => [a.email, a.verified, a.primary]), [
+      ['owner@me.example', true, true], ['info@toolout.example', true, false], ['me@pending.example', false, false],
+    ]);
+    assert.equal(listed.current, 'owner@me.example');
+    assert.equal(listed.choice.chosen, false);
+
+    const pending = await api('/api/sender', { method: 'PUT', body: JSON.stringify({ fromEmail: 'me@pending.example' }) });
+    assert.equal(pending.status, 400);
+    assert.match(((await pending.json()) as any).error, /not confirmed yet/);
+    assert.equal((await api('/api/sender', { method: 'PUT', body: JSON.stringify({ fromEmail: 'someone@else.example' }) })).status, 400);
+    assert.equal((await api('/api/sender', { method: 'PUT', body: JSON.stringify({ fromEmail: 'info@toolout.example', replyTo: 'stranger@x.example' }) })).status, 400, 'replies only to your own addresses');
+
+    const saved = await api('/api/sender', { method: 'PUT', body: JSON.stringify({ fromEmail: 'INFO@toolout.example', replyTo: 'owner@me.example' }) });
+    assert.equal(saved.status, 200);
+    const send = () => new GmailProvider().sendEmail({ userId: 'u1', campaignId: 'c', leadId: 'l', rowIndex: 2, toEmail: 'lead@biz.example', subject: 'Hi', htmlBody: '<p>x</p>' });
+    const before = sentMail.length;
+    assert.equal((await send()).success, true);
+    assert.match(sentMail.at(-1)!.raw, /^From: "ToolOut Team" <info@toolout\.example>$/m);
+    assert.match(sentMail.at(-1)!.raw, /^Reply-To: owner@me\.example$/m);
+
+    // The address is removed from Gmail: nothing may go out from it, or from anywhere else.
+    sendAsList.splice(1, 1);
+    forgetSenderAddresses('u1');
+    const refused = await send();
+    assert.equal(refused.success, false);
+    assert.equal(refused.error!.category, 'SENDER_NOT_READY');
+    assert.equal(sentMail.length, before + 1);
+    assert.equal(((await (await api('/api/sender')).json()) as any).currentOk, false);
+
+    // Back to the main address: no From header, Gmail fills it in.
+    assert.equal((await api('/api/sender', { method: 'PUT', body: JSON.stringify({ fromEmail: '' }) })).status, 200);
+    assert.equal((await send()).success, true);
+    assert.doesNotMatch(sentMail.at(-1)!.raw, /^From:/m);
+    assert.doesNotMatch(sentMail.at(-1)!.raw, /^Reply-To:/m);
+    sentMail.splice(before);
+  });
+
   await step('the leads API filters, counts and exports, for signed-in users only', async () => {
     assert.equal((await fetch(`${base}/api/leads`)).status, 401);
     const all: any = await (await api('/api/leads')).json();
@@ -586,7 +633,7 @@ async function main() {
   });
   await step('the setup check reports what is missing', async () => {
     const { checks }: any = await (await api('/api/leads/setup')).json();
-    assert.deepEqual(checks.map((c: any) => c.ok), [true, true, true, true]);
+    assert.deepEqual(checks.map((c: any) => [c.id, c.ok]), [['database', true], ['search', true], ['google', true], ['ai', true], ['sender', true]]);
   });
   await step('starting a run over HTTP works, and a second start is refused', async () => {
     const start = () => api('/api/scraper/start', { method: 'POST', body: JSON.stringify({ keywords: ['Cafe', 5, ' '], countries: UK, maxLeads: 5 }) });
