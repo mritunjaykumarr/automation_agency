@@ -23,8 +23,8 @@ export default function LoginPage() {
       <div className="airmail" aria-hidden="true" />
       <main className="flex flex-1 items-center justify-center px-4 py-12">
         <div className="desk-panel w-full max-w-[400px] px-8 py-9">
-          <span className="flex h-9 w-9 items-center justify-center rounded-[5px] bg-[#23408F] text-[16px] font-bold text-[#fff]">A</span>
-          <h1 className="mt-5 text-[24px] font-semibold leading-tight">Sign in to AI Automation Agency</h1>
+          <span className="flex h-9 w-9 items-center justify-center rounded-[5px] bg-[#23408F] text-[16px] font-bold text-[#fff]">D</span>
+          <h1 className="mt-5 text-[24px] font-semibold leading-tight">Sign in to The Dev Scales</h1>
           <p className="mt-1.5 text-[14px] text-[#5E6573]">Find businesses abroad, write to them, and keep track of who replies.</p>
 
           <button

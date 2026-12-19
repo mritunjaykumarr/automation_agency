@@ -1,5 +1,6 @@
 'use client';
 
+import { AccessManager } from './AccessManager';
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useAuthStore } from '../store/authStore';
@@ -20,7 +21,7 @@ const FIELDS: Array<{ key: keyof Profile; label: string; hint?: string; type?: s
 ];
 
 /** The sender details that appear in every email, with a preview of the result. */
-export function SettingsTab() {
+export function SettingsTab({ owner = false }: { owner?: boolean }) {
   const token = useAuthStore((state) => state.session?.access_token);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [preview, setPreview] = useState<{ subject: string; html: string } | null>(null);
@@ -53,6 +54,7 @@ export function SettingsTab() {
   return (
     <div className="space-y-5">
       <SetupChecklist always />
+      {owner && <AccessManager />}
       {notice && (
         <p role={notice.ok ? 'status' : 'alert'} className={`rounded-xl border px-4 py-3 text-sm ${notice.ok ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100' : 'border-red-900/40 bg-red-950/40 text-red-200'}`}>{notice.text}</p>
       )}

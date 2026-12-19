@@ -770,3 +770,31 @@ html.lenis body {
 .desk [class*="bg-gradient-to-"][class*="from-emerald"] { background: #1D6E44; color: #fff; }
 .desk [class*="bg-gradient-to-"][class*="from-emerald"] * { color: #fff; }
 .desk [class*="bg-gradient-to-"][class*="-950/"] { background: #fff; }
+
+/* Handbook text */
+.handbook-prose { color: #363C47; font-size: 16px; line-height: 1.65; }
+.handbook-prose > * + * { margin-top: 1rem; }
+.handbook-prose h3 { margin-top: 1.75rem; font-size: 17px; font-weight: 600; color: #1B1F27; }
+.handbook-prose ol { list-style: decimal; padding-left: 1.4rem; }
+.handbook-prose ul { list-style: disc; padding-left: 1.3rem; }
+.handbook-prose li + li { margin-top: .45rem; }
+.handbook-prose li::marker { color: #848B98; }
+.handbook-prose a { color: #23408F; text-decoration: underline; text-underline-offset: 2px; }
+.handbook-prose strong { color: #1B1F27; font-weight: 600; }
+.handbook-prose code { background: #EEF0F3; border: 1px solid #DDE0E6; border-radius: 4px; padding: 0 .3em; font-size: .92em; font-family: inherit; }
+.handbook-prose dl { margin-top: .5rem; }
+
+/* Landing: airmail-edged card and a postmark */
+.airmail-frame {
+  background: repeating-linear-gradient(
+    -45deg,
+    #B42330 0 14px, #fff 14px 21px, #23408F 21px 35px, #fff 35px 42px
+  );
+}
+.postmark {
+  width: 64px; height: 64px; border-radius: 50%;
+  border: 2px solid #8A93A3; color: #6B7383;
+  flex-direction: column; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 600; letter-spacing: .08em; line-height: 1.2;
+  transform: rotate(-12deg);
+}

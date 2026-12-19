@@ -72,11 +72,11 @@ export default function AuthCallback() {
   }, [router]);
 
   return (
-    <div className="flex h-screen w-screen items-center justify-center bg-black text-white">
-      <div className="text-center">
-        <h2 className="text-xl font-semibold mb-2">Authenticating...</h2>
-        <p className="text-zinc-400 text-sm">Please wait while we redirect you to your dashboard.</p>
-      </div>
+    <div className="desk flex min-h-screen w-full flex-col">
+      <div className="airmail" aria-hidden="true" />
+      <main className="flex flex-1 items-center justify-center px-4" role="status">
+        <p className="text-[15px] text-[#4A515E]">Signing you in&hellip;</p>
+      </main>
     </div>
   );
 }

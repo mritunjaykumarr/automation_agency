@@ -18,8 +18,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Relay | Your outbound engine, on autopilot",
-  description: "Discover qualified leads, personalize outreach, and manage replies from one calm workspace.",
+  title: "The Dev Scales | Outreach desk",
+  description: "Find real businesses in the UK, US and Canada, write a personal email to each, send from your Gmail and track replies.",
 };
 
 export default function RootLayout({

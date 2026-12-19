@@ -21,6 +21,7 @@ Object.assign(process.env, {
   AUTO_REPLY_QUESTIONS: '',
   SERPER_BASE_URL: 'https://google.serper.dev',
   PLAYWRIGHT_BROWSERS_PATH: '/none', // no browser: the run has to manage without one
+  OWNER_EMAILS: 'owner@me.example',
 });
 
 import assert from 'node:assert/strict';
@@ -43,7 +44,7 @@ for (const [, table, body] of setupSql.matchAll(/ALTER TABLE public\.(\w+)\n([\s
   for (const [, name] of body!.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)) columns[table!]!.add(name!);
 }
 
-const db: Record<string, Row[]> = { leads: [], raw_email_records: [], user_tokens: [], user_settings: [], user_profiles: [] };
+const db: Record<string, Row[]> = { leads: [], raw_email_records: [], user_tokens: [], user_settings: [], user_profiles: [], allowed_users: [] };
 const missingTables = new Set<string>();
 let nextId = 1;
 
@@ -247,8 +248,12 @@ const fakeFetch: typeof fetch = async (input, init = {}) => {
   if (url.hostname === '127.0.0.1') return realFetch(input, init);
   requested.push(url.toString());
   if (url.hostname === 'supabase.test') {
+    if (url.pathname === '/auth/v1/admin/users') {
+      return json({ users: ['u1', 'u2', 'u3', 'g1'].map((id) => ({ id, email: id === 'g1' ? 'g1@guest.example' : 'owner@me.example' })), aud: 'authenticated' });
+    }
     if (url.pathname === '/auth/v1/user') {
       const token = new Headers(init.headers).get('authorization')?.replace('Bearer ', '') || '';
+      if (token.startsWith('guest-')) return json({ id: token.slice(6), email: `${token.slice(6)}@guest.example` });
       return token.startsWith('token-') ? json({ id: token.slice(6), email: 'owner@me.example' }) : json({ message: 'invalid' }, 401);
     }
     return database(url, init);
@@ -451,6 +456,27 @@ async function main() {
   const base = `http://127.0.0.1:${server.address().port}`;
   const api = (route: string, init: RequestInit = {}) =>
     fetch(`${base}${route}`, { ...init, headers: { authorization: 'Bearer token-u1', 'content-type': 'application/json' } });
+
+  await step('only approved Google accounts can use the app', async () => {
+    const as = (token: string, route: string, init: RequestInit = {}) =>
+      fetch(`${base}${route}`, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } });
+    const refused = await as('guest-g1', '/api/leads');
+    assert.equal(refused.status, 403);
+    assert.equal(((await refused.json()) as any).code, 'NO_ACCESS');
+    assert.deepEqual(await (await as('guest-g1', '/api/access/me')).json(), { email: 'g1@guest.example', allowed: false, owner: false, open: false, contact: 'support@thedevscales.online' });
+    assert.equal((await as('guest-g1', '/api/access/users', { method: 'POST', body: JSON.stringify({ email: 'g1@guest.example' }) })).status, 403, 'a stranger cannot add themselves');
+
+    const added = await api('/api/access/users', { method: 'POST', body: JSON.stringify({ email: ' G1@Guest.example ', note: 'Designer' }) });
+    assert.equal(added.status, 200);
+    assert.equal((await as('guest-g1', '/api/leads')).status, 200, 'an added person gets in');
+    const list: any = await (await api('/api/access/users')).json();
+    assert.deepEqual(list.users.map((u: any) => u.email), ['owner@me.example', 'g1@guest.example']);
+    assert.equal((await api('/api/access/users', { method: 'POST', body: JSON.stringify({ email: 'not-an-email' }) })).status, 400);
+    assert.equal((await api('/api/access/users/owner%40me.example', { method: 'DELETE' })).status, 400, 'owners cannot be removed');
+
+    assert.equal((await api('/api/access/users/g1%40guest.example', { method: 'DELETE' })).status, 200);
+    assert.equal((await as('guest-g1', '/api/leads')).status, 403, 'a removed person is locked out again');
+  });
 
   await step('a reviewed email can be approved, and is then sent', async () => {
     const row = (await rowOf('office@city-plumb.example')).sheet_row_index;
