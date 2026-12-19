@@ -72,6 +72,14 @@ the exact step.
 To email them, open **Campaigns** and run *AI Analysis*, *Generate Emails* and *Run Email
 Campaign*. Emails the quality check is unsure about wait under **Review emails**.
 
+## Who can sign in
+
+The app is invite-only. `OWNER_EMAILS` on the backend (default `support@thedevscales.online`, commas for several) lists the owners. Owners can always sign in and, under **Settings → Who can sign in**, add or remove other Google accounts. Anyone else is turned away before their Google tokens are stored, and removing someone deletes their stored tokens at once. `OPEN_ACCESS=true` switches the lock off.
+
+While the Google Cloud app is in "Testing", also add each person as a test user on the OAuth consent screen.
+
+The public handbook is at `/handbook`.
+
 ## Tests
 
 ```bash

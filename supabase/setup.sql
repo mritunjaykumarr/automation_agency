@@ -162,11 +162,21 @@ ALTER TABLE public.user_profiles
     ADD COLUMN IF NOT EXISTS phone TEXT,
     ADD COLUMN IF NOT EXISTS postal_address TEXT;
 
+-- ---------- Who may sign in ------------------------------------------
+-- Owners (OWNER_EMAILS on the server, default support@thedevscales.online)
+-- add and remove people from Settings. Everyone else is refused.
+CREATE TABLE IF NOT EXISTS public.allowed_users (
+    email TEXT PRIMARY KEY CHECK (email = lower(email)),
+    note TEXT,
+    added_by TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 -- ---------- Row level security and triggers --------------------------
 DO $$
 DECLARE t TEXT;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['user_tokens','leads','raw_email_records','campaigns','user_settings','user_profiles'] LOOP
+    FOREACH t IN ARRAY ARRAY['user_tokens','leads','raw_email_records','campaigns','user_settings','user_profiles','allowed_users'] LOOP
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
     END LOOP;
 

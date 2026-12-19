@@ -1,982 +1,329 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
-import {
-  ArrowUpRight, Search, Bot, Mail, Reply, CalendarDays, FileSpreadsheet,
-  ShieldCheck, CheckCircle2, Sparkles, Globe, Zap,
-  Terminal, Loader2, Lock,
-} from 'lucide-react';
-import { SmoothScroll } from './landing/SmoothScroll';
+import { useEffect, useState } from 'react';
+import { ArrowDown, BookOpen, Check, LogIn, Mail } from 'lucide-react';
 
-// Your website form API key (Web3Forms access key)
-const WEB3FORMS_ACCESS_KEY = 'af71a9aa-dfeb-4439-a91b-afa7bc2e17d8';
-const ACCESS_FLAG = 'relay_access_granted';
+const SUPPORT = 'support@thedevscales.online';
+
+const STAGES = ['Found on Google', 'Website read', 'Email written', 'Sent from your Gmail', 'Replied'] as const;
 
 const STEPS = [
-  { icon: Search, label: 'Discover', text: 'Search Google across your target countries and keywords, crawl the results, and pull verified business emails.' },
-  { icon: Bot, label: 'Understand', text: 'AI reads each website, builds grounded context, and drafts a personal email tailored to that prospect.' },
-  { icon: Mail, label: 'Reach out', text: 'Send from your own Gmail with sending-limit guardrails, then track every open and click.' },
-  { icon: CalendarDays, label: 'Convert', text: 'Monitor replies, detect meeting intent, share a Calendly link, and follow up automatically.' },
+  { title: 'Find', text: 'Name a kind of business and a country. The desk searches Google for real businesses that match.', sample: 'dentist, United Kingdom: 64 businesses' },
+  { title: 'Collect', text: 'It opens each business’s own website and copies the email and phone shown there, then checks every address.', sample: '27 websites read, 19 emails passed' },
+  { title: 'Research', text: 'For the leads you pick, the AI reads the website and notes what the business does and what is missing.', sample: '“No online booking, menu is a PDF”' },
+  { title: 'Write', text: 'A short email for each lead, built on that research. You can read and edit every one before it goes.', sample: '“Booking button on Oakwood’s homepage”' },
+  { title: 'Send and follow up', text: 'Approved emails leave from your Gmail, a few a day. When someone wants to talk, they get your booking link.', sample: '3 replies, 1 call booked' },
 ];
 
-// End-to-end pipeline told as a scroll-triggered slide deck. Every capability
-// from the old feature grid is folded into one of these six stages so the
-// section reads as one continuous run: initial setup → booked meeting.
-const JOURNEY = [
-  { icon: Globe, label: 'Connect', title: 'Point Relay at your market', text: 'Connect your Gmail over secure Google OAuth and tell Relay the countries, industries and keywords you sell into. That is the whole setup — no lists to import.', tags: ['Secure Google OAuth', 'Target countries & keywords', 'Test mode & QA'] },
-  { icon: Search, label: 'Discover', title: 'It finds and verifies real leads', text: 'Relay searches Google across your market, crawls the results and extracts business emails — each address classified valid, duplicate or invalid and de-duplicated before it ever reaches you.', tags: ['Live Google prospecting', 'Verified email extraction', 'Auto de-duplicated'] },
-  { icon: Sparkles, label: 'Understand', title: 'AI reads each site and writes the email', text: 'Every prospect gets a grounded, personal email generated from what actually matters on their own website — never a mail-merge template.', tags: ['Per-lead website analysis', 'Grounded AI copy', 'Drafted into your Sheet'] },
-  { icon: Mail, label: 'Reach out', title: 'Sends from your inbox, safely', text: 'Emails go out from your own Gmail with sending-limit guardrails that auto-pause before your account is ever at risk — and every open and click is tracked.', tags: ['Gmail-native sending', 'Sending-limit guardrails', 'Open & click tracking'] },
-  { icon: Reply, label: 'Convert', title: 'Replies become booked meetings', text: 'Your inbox is polled every 30 seconds. AI spots buying intent in a reply, drops in a single-use Calendly link, and nudges quiet leads with automated follow-ups.', tags: ['30s reply monitoring', 'Meeting detection + Calendly', '3× follow-up cadence'] },
-  { icon: FileSpreadsheet, label: 'Track', title: 'Everything lands in one Sheet', text: 'From the first search to the booked call, every lead, status, reply and next action lives in your Google Sheet — driven from a realtime control room you can pause or run hands-off.', tags: ['Google Sheets source of truth', 'Realtime control room', 'Auto or manual pipeline'] },
-];
+const SAFETY = [
+  ['5 emails a day to start', 'A new Gmail that suddenly sends dozens of cold emails gets flagged. You raise the limit as your account builds a history.'],
+  ['A gap between every email', '30 seconds by default, so nothing leaves in one burst.'],
+  ['Nothing sends without passing', 'Stock openings, sales phrases, promises, placeholders and emoji are caught and rewritten, or held for you to review.'],
+  ['Real addresses only', 'Emails come from the business’s own website. Nothing is guessed, and addresses whose domain can’t receive mail are dropped.'],
+  ['An easy way out', 'Every email says they can reply “no”. They are marked not interested and never written to again.'],
+  ['Your inbox stays yours', 'Only replies from leads are read. The rest of your Gmail is left exactly as it was.'],
+] as const;
 
-const PRICING = [
-  {
-    name: 'Starter', price: '$49', cadence: '/month',
-    tagline: 'For solo founders testing outreach.', highlight: false,
-    features: ['1 connected Gmail account', 'Up to 500 new leads / month', 'AI email generation & Sheets CRM', 'Reply monitoring (30s polling)', 'Open & click tracking', 'Email support'],
-  },
-  {
-    name: 'Growth', price: '$149', cadence: '/month',
-    tagline: 'For teams scaling a real pipeline.', highlight: true,
-    features: ['3 connected Gmail accounts', 'Up to 5,000 new leads / month', 'Automated follow-ups (3× cadence)', 'Meeting detection + Calendly booking', 'Sending-limit guardrails', 'Priority support'],
-  },
-  {
-    name: 'Scale', price: '$399', cadence: '/month',
-    tagline: 'For agencies running many clients.', highlight: false,
-    features: ['Unlimited Gmail accounts', '25,000+ new leads / month', 'Automatic pipeline orchestration', 'Test mode, QA & multi-campaign control', 'Dedicated onboarding & SLA', 'Everything in Growth'],
-  },
-];
-
-// Numeric targets for the count-up stat band (suffix rendered as a sibling node).
-const STAT_BAND = [
-  { value: 1240, suffix: '+', label: 'Leads sourced in a single run' },
-  { value: 4, suffix: ' stages', label: 'Discover → understand → reach → convert' },
-  { value: 30, suffix: 's', label: 'Reply-detection polling loop' },
-  { value: 3, suffix: '×', label: 'Automated follow-up cadence' },
-];
-
-const BENEFITS = [
-  { icon: Search, text: 'Live Google prospecting' },
-  { icon: Bot, text: 'AI-written, per-lead emails' },
-  { icon: Mail, text: 'Sends from your own Gmail' },
-  { icon: CalendarDays, text: 'Books the meeting for you' },
-];
-
-const MARQUEE = [
-  'Google Search', 'Gmail', 'Google Sheets', 'Calendly', 'AI personalization',
-  'Reply detection', 'Meeting intent', 'Follow-up cadence', 'Open tracking',
-  'Click tracking', 'Deliverability guardrails', 'Realtime control room',
-];
-
-const PROOF = ['No lists to buy', 'Your domain, your reputation', 'Invite-based rollout'];
-
-// Panels for the horizontally-pinned "one run" showcase (scroll-scrubbed on desktop).
-const SHOWCASE = [
-  { icon: Search, stat: '1,240', label: 'leads sourced', text: 'From a single overnight run across your target countries and keywords — no lists bought.', img: 'https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=800&q=60' },
-  { icon: Sparkles, stat: '512', label: 'emails written', text: 'Each one grounded in what actually matters on the prospect’s own website.', img: 'https://images.unsplash.com/photo-1450101499163-c8848c66ca85?auto=format&fit=crop&w=800&q=60' },
-  { icon: CalendarDays, stat: '9', label: 'meetings booked', text: 'AI spotted buying intent in replies and dropped in a single-use Calendly link.', img: 'https://images.unsplash.com/photo-1517048676732-d65bc937f952?auto=format&fit=crop&w=800&q=60' },
-  { icon: ShieldCheck, stat: '100%', label: 'verified', text: 'Every address classified valid, duplicate or invalid before it ever reached you.', img: 'https://images.unsplash.com/photo-1554224155-6726b3ff858f?auto=format&fit=crop&w=800&q=60' },
-  { icon: FileSpreadsheet, stat: '1', label: 'source of truth', text: 'Every lead, status, reply and next action lives in your Google Sheet.', img: 'https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=800&q=60' },
-];
-
-export function LandingPage({ onStart }: { onStart: () => void }) {
-  const rootRef = useRef<HTMLElement>(null);
-  const [accessGranted, setAccessGranted] = useState(false);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
-  const [errorMsg, setErrorMsg] = useState('');
-
-  // Client-only: read any prior access flag.
+function Envelope() {
+  const [stage, setStage] = useState(3);
   useEffect(() => {
-    try {
-      if (localStorage.getItem(ACCESS_FLAG) === '1') setAccessGranted(true);
-    } catch {
-      /* localStorage may be unavailable (private mode) — ignore */
-    }
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const id = window.setInterval(() => setStage((s) => (s + 1) % STAGES.length), 2400);
+    return () => window.clearInterval(id);
   }, []);
-
-  // Master GSAP effect — dynamically imported, gated behind prefers-reduced-motion
-  // via gsap.matchMedia so it fully self-reverts. Scoped to this landing page only.
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-
-    let cancelled = false;
-    let mm: ReturnType<typeof import('gsap').gsap.matchMedia> | undefined;
-
-    (async () => {
-      try {
-        const [{ gsap }, { ScrollTrigger }, { SplitText }] = await Promise.all([
-          import('gsap'),
-          import('gsap/ScrollTrigger'),
-          import('gsap/SplitText'),
-        ]);
-        if (cancelled || !rootRef.current) return;
-
-        gsap.registerPlugin(ScrollTrigger, SplitText);
-
-        // Fonts must be ready before SplitText measures glyph widths.
-        try { await document.fonts?.ready; } catch { /* fonts API optional */ }
-        if (cancelled || !rootRef.current) return;
-
-        mm = gsap.matchMedia();
-
-      // Reduced motion: no animation, just make content visible and fill final counts.
-      mm.add('(prefers-reduced-motion: reduce)', () => {
-        root.classList.remove('relay-preload');
-        root.querySelectorAll<HTMLElement>('[data-count]').forEach((el) => {
-          const target = Number(el.getAttribute('data-count')) || 0;
-          if (el.firstChild) el.firstChild.nodeValue = target.toLocaleString();
-        });
-      });
-
-      mm.add('(prefers-reduced-motion: no-preference)', () => {
-        const q = gsap.utils.selector(root);
-        root.classList.remove('relay-preload');
-        // --- Hero entrance timeline (block-level reveal) ---
-        const tl = gsap.timeline({ defaults: { ease: 'power3.out' } });
-        tl.from(q('[data-hero-eyebrow]'), { y: 20, opacity: 0, duration: 0.6 })
-          .from(q('[data-hero-head]'), { y: 30, opacity: 0, duration: 0.75 }, '-=0.35')
-          .from(q('[data-hero-copy]'), { y: 24, opacity: 0, duration: 0.7 }, '-=0.45')
-          .from(q('[data-hero-art]'), { y: 44, opacity: 0, scale: 0.96, duration: 0.9 }, '-=0.55');
-
-        // --- Hero automation-map parallax (scrubbed) ---
-        const canvas = root.querySelector('.hero-canvas');
-        if (canvas) {
-          gsap.to(canvas, {
-            yPercent: 18,
-            ease: 'none',
-            scrollTrigger: { trigger: '[data-hero]', start: 'top top', end: 'bottom top', scrub: true },
-          });
-        }
-
-        // --- SplitText word reveals on every [data-split] ---
-        const splits: InstanceType<typeof SplitText>[] = [];
-        q('[data-split]').forEach((el) => {
-          const split = new SplitText(el as HTMLElement, { type: 'words', wordsClass: 'split-word' });
-          splits.push(split);
-          gsap.from(split.words, {
-            yPercent: 115,
-            opacity: 0,
-            duration: 0.8,
-            ease: 'power4.out',
-            stagger: 0.045,
-            scrollTrigger: { trigger: el, start: 'top 85%', once: true },
-          });
-        });
-
-        // --- Generic reveal-on-scroll ---
-        q('[data-reveal]').forEach((el) => {
-          gsap.from(el, {
-            y: 32,
-            opacity: 0,
-            duration: 0.8,
-            ease: 'power3.out',
-            scrollTrigger: { trigger: el, start: 'top 88%', once: true },
-          });
-        });
-
-        // --- Count-ups: write into the number text node, keep the suffix sibling ---
-        q('[data-count]').forEach((el) => {
-          const node = el.firstChild;
-          const target = Number(el.getAttribute('data-count')) || 0;
-          const proxy = { v: 0 };
-          gsap.to(proxy, {
-            v: target,
-            duration: 1.6,
-            ease: 'power2.out',
-            scrollTrigger: { trigger: el, start: 'top 90%', once: true },
-            onUpdate: () => { if (node) node.nodeValue = Math.round(proxy.v).toLocaleString(); },
-          });
-        });
-
-        // --- How it works: scrubbed progress bar + active-step tracking ---
-        const flow = root.querySelector('[data-flow]');
-        if (flow) {
-          const fill = flow.querySelector('[data-flow-progress]');
-          if (fill) {
-            gsap.fromTo(
-              fill,
-              { scaleX: 0 },
-              { scaleX: 1, ease: 'none', scrollTrigger: { trigger: flow, start: 'top 55%', end: 'bottom 75%', scrub: true } },
-            );
-          }
-          const current = flow.querySelector('[data-flow-current]');
-          const currentLabel = flow.querySelector('[data-flow-current-label]');
-          q('[data-flow-step]').forEach((step, i) => {
-            ScrollTrigger.create({
-              trigger: step,
-              start: 'top 65%',
-              end: 'bottom 65%',
-              toggleClass: { targets: step, className: 'is-active' },
-              onToggle: (self) => {
-                if (self.isActive) {
-                  if (current) current.textContent = String(i + 1).padStart(2, '0');
-                  if (currentLabel) currentLabel.textContent = step.getAttribute('data-flow-label') || '';
-                }
-              },
-            });
-          });
-        }
-        // --- Magnetic buttons via gsap.quickTo (transform owned by GSAP here) ---
-        const cleanups: Array<() => void> = [];
-        q('[data-magnetic]').forEach((el) => {
-          const node = el as HTMLElement;
-          const xTo = gsap.quickTo(node, 'x', { duration: 0.4, ease: 'power3' });
-          const yTo = gsap.quickTo(node, 'y', { duration: 0.4, ease: 'power3' });
-          const onMove = (e: PointerEvent) => {
-            const r = node.getBoundingClientRect();
-            xTo((e.clientX - (r.left + r.width / 2)) * 0.3);
-            yTo((e.clientY - (r.top + r.height / 2)) * 0.4);
-          };
-          const onLeave = () => { xTo(0); yTo(0); };
-          node.addEventListener('pointermove', onMove);
-          node.addEventListener('pointerleave', onLeave);
-          cleanups.push(() => {
-            node.removeEventListener('pointermove', onMove);
-            node.removeEventListener('pointerleave', onLeave);
-          });
-        });
-
-        // matchMedia scope cleanup: revert splits + detach magnetic listeners.
-        return () => {
-          splits.forEach((s) => s.revert());
-          cleanups.forEach((fn) => fn());
-        };
-      }, root);
-
-      // Horizontal pinned showcase — desktop + motion only; mobile/reduced-motion
-      // fall back to the native horizontal swipe defined in CSS.
-      mm.add('(prefers-reduced-motion: no-preference) and (min-width: 1024px)', () => {
-        const section = root.querySelector<HTMLElement>('[data-hscroll]');
-        const track = root.querySelector<HTMLElement>('[data-hscroll-track]');
-        if (!section || !track) return;
-
-        section.classList.add('is-pinned');
-        const distance = () => Math.max(0, track.scrollWidth - window.innerWidth);
-
-        gsap.to(track, {
-          x: () => -distance(),
-          ease: 'none',
-          scrollTrigger: {
-            trigger: section,
-            start: 'top top',
-            end: () => `+=${distance()}`,
-            pin: true,
-            scrub: 1,
-            anticipatePin: 1,
-            invalidateOnRefresh: true,
-          },
-        });
-
-        return () => {
-          section.classList.remove('is-pinned');
-          gsap.set(track, { clearProps: 'transform' });
-        };
-      }, root);
-
-      // Journey slide deck — desktop + motion only: pin the stage and crossfade
-      // one stage-slide into the next as the user scrolls. Mobile / reduced-motion
-      // keep the plain stacked list defined in CSS.
-      mm.add('(prefers-reduced-motion: no-preference) and (min-width: 1024px)', () => {
-        const section = root.querySelector<HTMLElement>('[data-journey]');
-        const pin = root.querySelector<HTMLElement>('[data-journey-pin]');
-        const slides = gsap.utils.toArray<HTMLElement>(root.querySelectorAll('[data-journey-slide]'));
-        const railItems = gsap.utils.toArray<HTMLElement>(root.querySelectorAll('[data-journey-rail]'));
-        const bar = root.querySelector<HTMLElement>('[data-journey-progress]');
-        if (!section || !pin || slides.length < 2) return;
-
-        const n = slides.length;
-        section.classList.add('is-slides');
-        // Give the section a deterministic scroll runway. The stage itself is
-        // CSS-sticky, so no generated pin spacer can overlap the next section or
-        // become stale after fonts or responsive content changes the page layout.
-        section.style.setProperty('--journey-scroll', `${100 + (n - 1) * 85}vh`);
-        gsap.set(slides, { autoAlpha: 0, yPercent: 6 });
-        gsap.set(slides[0], { autoAlpha: 1, yPercent: 0 });
-
-        const setActive = (idx: number) => {
-          railItems.forEach((it, k) => it.classList.toggle('is-active', k === idx));
-        };
-        setActive(0);
-
-        const tl = gsap.timeline({
-          scrollTrigger: {
-            trigger: section,
-            start: 'top top',
-            end: 'bottom bottom',
-            scrub: 1,
-            invalidateOnRefresh: true,
-            onUpdate: (self) => {
-              setActive(Math.min(n - 1, Math.round(self.progress * (n - 1))));
-              if (bar) gsap.set(bar, { scaleX: self.progress });
-            },
-          },
-        });
-        for (let i = 1; i < n; i++) {
-          tl.to(slides[i - 1], { autoAlpha: 0, yPercent: -6, duration: 0.6, ease: 'power2.inOut' })
-            .to(slides[i], { autoAlpha: 1, yPercent: 0, duration: 0.6, ease: 'power2.out' }, '<0.12');
-        }
-
-        // Web fonts load asynchronously, so refresh
-        // once the complete deck has contributed its measurements.
-        requestAnimationFrame(() => ScrollTrigger.refresh());
-
-        return () => {
-          tl.scrollTrigger?.kill();
-          tl.kill();
-          section.classList.remove('is-slides');
-          section.style.removeProperty('--journey-scroll');
-          railItems.forEach((it) => it.classList.remove('is-active'));
-          gsap.set(slides, { clearProps: 'all' });
-          if (bar) gsap.set(bar, { clearProps: 'transform' });
-        };
-      }, root);
-      } catch {
-        // GSAP/plugins failed to load — never leave hero content hidden.
-        root.classList.remove('relay-preload');
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      mm?.revert();
-    };
-  }, []);
-
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    setStatus('loading');
-    setErrorMsg('');
-    const form = e.currentTarget;
-    const data = new FormData(form);
-    data.append('access_key', WEB3FORMS_ACCESS_KEY);
-    data.append('subject', 'New Relay access request');
-    data.append('from_name', 'Relay Landing');
-    try {
-      const res = await fetch('https://api.web3forms.com/submit', { method: 'POST', body: data });
-      const json = await res.json();
-      if (json.success) {
-        setStatus('success');
-        form.reset();
-      } else {
-        setStatus('error');
-        setErrorMsg(json.message || 'Something went wrong. Please try again.');
-      }
-    } catch {
-      setStatus('error');
-      setErrorMsg('Network error — please check your connection and try again.');
-    }
-  };
-
-  const scrollToAccess = () => {
-    document.getElementById('access')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
-  const primaryCta = () => (accessGranted ? onStart() : scrollToAccess());
 
   return (
-    <main
-      ref={rootRef}
-      className="relay-landing relay-preload min-h-screen bg-[#f4f1e9] text-[#17221f] antialiased selection:bg-[#e8f1b5] selection:text-[#17221f]"
-    >
-      <SmoothScroll />
-
-      {/* NAV */}
-      <header className="sticky top-0 z-50 border-b border-[color:var(--relay-line)] bg-[#f4f1e9]/80 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-4 sm:px-8">
-          <a href="#top" className="flex items-center gap-2 text-lg font-semibold tracking-tight">
-            <span className="grid h-8 w-8 place-items-center rounded-lg bg-[#17221f] text-[#e8f1b5]">
-              <Zap className="h-4 w-4" strokeWidth={2.4} />
-            </span>
-            Relay
-          </a>
-          <nav className="hidden items-center gap-8 text-sm text-[color:var(--relay-muted)] md:flex">
-            <a href="#workflow" className="transition-colors hover:text-[#17221f]">How it works</a>
-            <a href="#features" className="transition-colors hover:text-[#17221f]">Features</a>
-            <a href="#pricing" className="transition-colors hover:text-[#17221f]">Pricing</a>
-          </nav>
-          <div className="flex items-center gap-3">
-            <button
-              onClick={onStart}
-              className="hidden text-sm font-medium text-[color:var(--relay-muted)] transition-colors hover:text-[#17221f] sm:inline-flex"
-            >
-              Sign in
-            </button>
-            <button
-              onClick={primaryCta}
-              data-magnetic
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#17221f] px-4 py-2 text-sm font-medium text-[#f4f1e9] shadow-sm transition-shadow hover:shadow-lg"
-            >
-              {accessGranted ? 'Open Relay' : 'Request access'}
-              <ArrowUpRight className="h-4 w-4" />
-            </button>
+    <figure className="relative">
+      <div className="airmail-frame rounded-[10px] p-[7px]" style={{ boxShadow: '0 30px 60px -30px rgba(27,31,39,.45)' }}>
+        <div className="rounded-[5px] bg-[#fff] p-5 sm:p-7">
+          <div className="flex items-start justify-between gap-4 border-b border-[#DDE0E6] pb-4">
+            <div className="min-w-0 text-[13.5px] leading-relaxed text-[#5E6573]">
+              <div className="truncate"><span className="inline-block w-16">To</span><span className="text-[#1B1F27]">hello@oakwoodfamilydental.co.uk</span></div>
+              <div className="truncate"><span className="inline-block w-16">Subject</span><span className="font-semibold text-[#1B1F27]">Booking button on Oakwood&rsquo;s homepage</span></div>
+            </div>
+            <div className="postmark hidden shrink-0 sm:flex" aria-hidden="true">
+              <span>LEEDS</span>
+              <span className="text-[10px]">UK</span>
+            </div>
           </div>
+          <div className="mt-4 space-y-3 text-[14.5px] leading-[1.6] text-[#262B34]">
+            <p>Hi Dr Patel,</p>
+            <p>I was looking at Oakwood&rsquo;s site and noticed new patients have to phone to book. Your reviews keep mentioning how easy you are to deal with, and the site could say the same thing.</p>
+            <p>I build simple, fast websites for clinics, and a booking button that works on phones is usually the first thing I add. Happy to send two examples if that&rsquo;s useful.</p>
+            <p className="text-[#5E6573]">Japjyot Singh<br />The Dev Scales</p>
+          </div>
+        </div>
+      </div>
+      <figcaption className="mt-4 flex items-center gap-3 text-[14px] text-[#4A515E]" aria-live="polite">
+        <span className="flex gap-1" aria-hidden="true">
+          {STAGES.map((s, i) => (
+            <span key={s} className={`h-1.5 w-6 rounded-full ${i <= stage ? (i === STAGES.length - 1 ? 'bg-[#1D6E44]' : 'bg-[#23408F]') : 'bg-[#C5CAD3]'}`} style={{ transition: 'background-color .3s' }} />
+          ))}
+        </span>
+        <span>{STAGES[stage]}</span>
+      </figcaption>
+      <p className="mt-1 text-[12.5px] text-[#848B98]">Example email. Business and names are made up.</p>
+    </figure>
+  );
+}
+
+function MiniStatus() {
+  return (
+    <div className="rounded-[8px] border border-[#DDE0E6] bg-[#fff]" aria-hidden="true">
+      <div className="p-5">
+        <div className="text-[15px] font-semibold text-[#1B1F27]">Searching for dentist in United Kingdom</div>
+        <div className="mt-0.5 text-[13px] text-[#5E6573]">Reading brightsmiledental.co.uk</div>
+        <div className="mt-4 h-[6px] rounded-full bg-[#E4E7EC]"><div className="h-full w-[42%] rounded-full bg-[#23408F]" /></div>
+      </div>
+      <div className="grid grid-cols-2 border-t border-[#DDE0E6] sm:grid-cols-4">
+        {[['Businesses', 64], ['Websites', 27], ['Emails', 19], ['Saved', 23]].map(([l, v], i) => (
+          <div key={l} className={`px-4 py-3 ${i % 2 ? 'border-l border-[#DDE0E6]' : ''} ${i >= 2 ? 'border-t border-[#DDE0E6] sm:border-t-0' : ''} ${i === 2 ? 'sm:border-l' : ''}`}>
+            <div className="text-[12px] text-[#5E6573]">{l}</div>
+            <div className="text-[22px] font-semibold text-[#1B1F27]">{v}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function MiniLeads() {
+  const rows: [string, string, string][] = [
+    ['Oakwood Family Dental', 'Replied', '#1D6E44'],
+    ['Harbour Plumbing', 'Sent', '#1D6E44'],
+    ['Leeds Dental Studio', 'Ready to send', '#23408F'],
+    ['Northgate Physio', 'Needs review', '#A0600A'],
+    ['Maple Accounting', 'New', '#848B98'],
+  ];
+  return (
+    <div className="overflow-hidden rounded-[8px] border border-[#DDE0E6] bg-[#fff]" aria-hidden="true">
+      <div className="flex gap-2 border-b border-[#DDE0E6] px-4 py-3 text-[12.5px]">
+        {['AI analysis', 'Write emails', 'Send'].map((s, i) => (
+          <span key={s} className="rounded-[5px] border border-[#C5CAD3] px-2.5 py-1 text-[#363C47]">{i + 1}. {s}</span>
+        ))}
+      </div>
+      {rows.map(([name, status, color]) => (
+        <div key={name} className="flex items-center justify-between gap-3 border-b border-[#EDEFF2] px-4 py-2.5 text-[14px] last:border-0">
+          <span className="flex items-center gap-3 text-[#1B1F27]"><span className="h-3.5 w-3.5 rounded-[3px] border border-[#C5CAD3]" />{name}</span>
+          <span className="flex items-center gap-1.5 text-[13px] text-[#363C47]"><span className="h-2 w-2 rounded-full" style={{ background: color }} />{status}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MiniReply() {
+  return (
+    <div className="space-y-3" aria-hidden="true">
+      <div className="max-w-[88%] rounded-[8px] border border-[#DDE0E6] bg-[#fff] p-4 text-[14px] leading-relaxed text-[#262B34]">
+        <div className="mb-1 text-[12.5px] text-[#5E6573]">Dr Patel, 10:42</div>
+        Yes, send them over. Could we have a quick call next week?
+      </div>
+      <div className="ml-auto max-w-[88%] rounded-[8px] border border-[#D3DCF1] bg-[#F2F5FB] p-4 text-[14px] leading-relaxed text-[#1B3272]">
+        <div className="mb-1 text-[12.5px] text-[#4A5E99]">Sent by the desk, 10:42</div>
+        Thanks, happy to. Pick any time that suits you here: calendly.com/thedevscales
+      </div>
+      <div className="flex items-center gap-2 text-[13px] text-[#175937]"><Check className="h-4 w-4" /> Lead marked &ldquo;Meeting link sent&rdquo;, then &ldquo;Booked&rdquo;</div>
+    </div>
+  );
+}
+
+function MiniSheet() {
+  return (
+    <div className="overflow-hidden rounded-[8px] border border-[#DDE0E6] bg-[#fff] text-[12.5px]" aria-hidden="true">
+      <div className="flex items-center gap-2 border-b border-[#DDE0E6] bg-[#F4F5F7] px-3 py-2 text-[#363C47]">
+        <span className="h-3 w-3 rounded-[2px] bg-[#1D6E44]" /> Dentists, United Kingdom
+      </div>
+      <div className="grid grid-cols-[1.4fr_1.6fr_1fr] border-b border-[#DDE0E6] bg-[#FAFBFC] text-[#5E6573]">
+        {['Business', 'Email', 'Status'].map((h) => <div key={h} className="border-r border-[#EDEFF2] px-3 py-1.5 last:border-0">{h}</div>)}
+      </div>
+      {[['Oakwood Family Dental', 'hello@oakwood…', 'Replied'], ['Leeds Dental Studio', 'info@leedsdent…', 'Sent'], ['Bright Smile Dental', 'team@brightsm…', 'Ready']].map((r) => (
+        <div key={r[0]} className="grid grid-cols-[1.4fr_1.6fr_1fr] border-b border-[#EDEFF2] text-[#262B34] last:border-0">
+          {r.map((c, i) => <div key={i} className="truncate border-r border-[#EDEFF2] px-3 py-1.5 last:border-0">{c}</div>)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function LandingPage({ onStart }: { onStart: () => void }) {
+  const features = [
+    {
+      title: 'Find leads',
+      text: 'Search by business type and country, or one city at a time. Watch it work in plain sentences, pause or stop whenever you like, and run it again later to add only the businesses you don’t have yet.',
+      points: ['UK, US and Canada', 'Normal or thorough reading of each website', 'Businesses without an email are kept, with their phone'],
+      visual: <MiniStatus />,
+    },
+    {
+      title: 'Pick, research, write, send',
+      text: 'Every lead from every search sits in one list. Tick the ones you want and take them through three steps in order. Each status tells you exactly where a lead stands.',
+      points: ['Filter by email, phone, no website, ready or sent', 'Edit any email before approving it', 'Export to CSV whenever you need'],
+      visual: <MiniLeads />,
+    },
+    {
+      title: 'Replies handled for you',
+      text: 'The desk watches your inbox for answers from leads. Someone who wants to talk gets your booking link in the same thread. Questions wait for you, and a “no” is respected for good.',
+      points: ['Bounces recorded automatically', 'One follow-up after 3 quiet days, when you choose', 'Calendly bookings marked on the lead'],
+      visual: <MiniReply />,
+    },
+    {
+      title: 'A Google Sheet for every campaign',
+      text: 'Each search becomes a campaign with its own sheet in your Drive: details, research, the email and its status, ready to filter or share. Run each stage by hand, or let them follow on automatically.',
+      points: ['Results page: leads per day, sent, replies, meetings', 'Test mode: try it all on your own inbox first', 'Your signature, address and booking link on every email'],
+      visual: <MiniSheet />,
+    },
+  ];
+
+  return (
+    <div className="desk min-h-screen w-full bg-[#fff]">
+      <div className="airmail" aria-hidden="true" />
+
+      <header className="sticky top-0 z-30 border-b border-[#DDE0E6] bg-[#fff]/95 backdrop-blur">
+        <div className="mx-auto flex max-w-[1180px] items-center justify-between gap-4 px-5 py-3 sm:px-8">
+          <a href="#top" className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-[5px] bg-[#23408F] text-[15px] font-bold text-[#fff]">D</span>
+            <span className="text-[16px] font-semibold text-[#1B1F27]">The Dev Scales</span>
+          </a>
+          <nav className="flex items-center gap-1 text-[14.5px] sm:gap-2">
+            <a href="#how" className="hidden rounded-[5px] px-3 py-2 text-[#363C47] hover:bg-[#F4F5F7] md:inline">How it works</a>
+            <a href="#features" className="hidden rounded-[5px] px-3 py-2 text-[#363C47] hover:bg-[#F4F5F7] md:inline">Features</a>
+            <a href="/handbook" className="hidden rounded-[5px] px-3 py-2 text-[#363C47] hover:bg-[#F4F5F7] sm:inline">Handbook</a>
+            <button type="button" onClick={onStart} className="desk-btn !py-2">Sign in</button>
+          </nav>
         </div>
       </header>
-      {/* HERO */}
-      <section data-hero id="top" className="relative overflow-hidden">
-        <div className="hero-aurora" aria-hidden="true" />
-        <div className="hero-canvas" aria-hidden="true">
-          <div className="hero-network">
-            <svg viewBox="0 0 620 520" fill="none" role="presentation">
-              <path className="hero-network-line line-a" d="M72 142C180 142 177 258 288 258S396 135 548 135" />
-              <path className="hero-network-line line-b" d="M80 382C190 382 193 258 288 258S403 386 552 386" />
-              <path className="hero-network-line line-c" d="M288 258V70M288 258V454" />
-              <circle className="hero-network-pulse pulse-a" cx="72" cy="142" r="5" />
-              <circle className="hero-network-pulse pulse-b" cx="80" cy="382" r="5" />
-            </svg>
-            <div className="hero-network-node node-search"><Search className="h-5 w-5" /><span>Find leads</span></div>
-            <div className="hero-network-node node-ai"><Sparkles className="h-5 w-5" /><span>AI writes</span></div>
-            <div className="hero-network-node node-mail"><Mail className="h-5 w-5" /><span>Gmail sends</span></div>
-            <div className="hero-network-node node-sheet"><FileSpreadsheet className="h-5 w-5" /><span>Sheet updates</span></div>
-            <div className="hero-network-core"><Zap className="h-7 w-7" /><span>Relay</span></div>
-          </div>
-        </div>
 
-        <div className="relative z-10 mx-auto grid max-w-6xl items-center gap-12 px-5 pb-20 pt-16 sm:px-8 sm:pt-24 lg:grid-cols-[1.05fr_0.95fr] lg:gap-8 lg:pb-28 lg:pt-28">
-          <div className="min-w-0">
-            <div
-              data-hero-eyebrow
-              className="inline-flex items-center gap-2 rounded-full border border-[color:var(--relay-line-strong)] bg-[#f4f1e9]/70 px-3 py-1 text-xs font-medium tracking-wide text-[color:var(--relay-moss)] backdrop-blur"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              AI outreach, end to end
-            </div>
-
-            <h1
-              data-hero-head
-              className="mt-5 text-balance text-4xl font-semibold leading-[1.05] tracking-tight sm:text-5xl lg:text-6xl"
-            >
-              Find the leads, write the emails,{' '}
-              <span className="text-[#66825e]">book the meetings</span> — on autopilot.
-            </h1>
-
-            <div data-hero-copy className="mt-6 max-w-xl">
-              <p className="text-lg leading-relaxed text-[color:var(--relay-muted)]">
-                Relay searches Google for real businesses, reads their sites, drafts a personal
-                email for each one, sends it from your own Gmail, and follows up until the call is
-                booked. Your Google Sheet stays the single source of truth.
+      <main id="top">
+        {/* Hero */}
+        <section className="relative overflow-hidden border-b border-[#DDE0E6] bg-[#ECEEF1]">
+          <div className="mx-auto grid max-w-[1180px] items-center gap-12 px-5 py-14 sm:px-8 md:py-20 lg:grid-cols-[1.05fr_1fr] lg:gap-16">
+            <div>
+              <h1 className="text-[40px] font-semibold leading-[1.04] tracking-[-0.025em] text-[#1B1F27] sm:text-[54px] lg:text-[60px]">
+                Find clients abroad. Write to each one like a person.
+              </h1>
+              <p className="mt-6 max-w-[54ch] text-[18px] leading-relaxed text-[#4A515E]">
+                The outreach desk finds real businesses in the UK, US and Canada, reads their websites, writes a short personal email for each, and sends it from your own Gmail. A few a day, never a blast.
               </p>
-
-              <div className="mt-8 flex flex-wrap items-center gap-4">
-                <button
-                  onClick={primaryCta}
-                  data-magnetic
-                  className="inline-flex items-center gap-2 rounded-full bg-[#17221f] px-6 py-3 text-sm font-semibold text-[#f4f1e9] shadow-sm transition-shadow hover:shadow-xl"
-                >
-                  {accessGranted ? 'Open Relay' : 'Request early access'}
-                  <ArrowUpRight className="h-4 w-4" />
-                </button>
-                <a
-                  href="#workflow"
-                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#17221f] underline-offset-4 hover:underline"
-                >
-                  See how it works
-                </a>
+              <div className="mt-8 flex flex-wrap gap-3">
+                <button type="button" onClick={onStart} className="desk-btn !px-5 !py-3 !text-[15.5px]"><LogIn className="h-4 w-4" /> Sign in with Google</button>
+                <a href="/handbook" className="desk-btn-quiet !px-5 !py-3 !text-[15.5px]"><BookOpen className="h-4 w-4" /> Read the handbook</a>
               </div>
-
-              <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-[color:var(--relay-muted)]">
-                {PROOF.map((p) => (
-                  <li key={p} className="inline-flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-[#66825e]" />
-                    {p}
-                  </li>
-                ))}
-              </ul>
+              <p className="mt-5 text-[14px] text-[#5E6573]">
+                Invite-only. Ask <a className="text-[#23408F] underline underline-offset-2" href={`mailto:${SUPPORT}`}>{SUPPORT}</a> for access.
+              </p>
             </div>
+            <Envelope />
           </div>
+        </section>
 
-          {/* Product card — layered over the automation map */}
-          <div data-hero-art className="min-w-0">
-            <div className="rounded-2xl border border-[color:var(--relay-line-strong)] bg-[#f4f1e9]/80 p-5 shadow-[0_24px_60px_-32px_rgba(23,34,31,0.55)] backdrop-blur-xl">
-              <div className="flex items-center justify-between border-b border-[color:var(--relay-line)] pb-3">
-                <div className="flex items-center gap-2 text-sm font-medium">
-                  <Terminal className="h-4 w-4 text-[#66825e]" />
-                  Campaign · Live
-                </div>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#e8f1b5] px-2.5 py-1 text-xs font-medium text-[#17221f]">
-                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#66825e]" />
-                  Running
-                </span>
-              </div>
+        {/* How it works */}
+        <section id="how" className="scroll-mt-16 border-b border-[#DDE0E6]">
+          <div className="mx-auto max-w-[1180px] px-5 py-16 sm:px-8 md:py-24">
+            <h2 className="max-w-[22ch] text-[32px] font-semibold leading-[1.1] tracking-[-0.02em] text-[#1B1F27] sm:text-[40px]">Five jobs, done in order</h2>
+            <p className="mt-4 max-w-[60ch] text-[17px] leading-relaxed text-[#4A515E]">You decide how far each search goes. Stop after collecting, or let it run all the way to sending.</p>
+            <ol className="mt-12 grid gap-px overflow-hidden rounded-[10px] border border-[#DDE0E6] bg-[#DDE0E6] sm:grid-cols-2 lg:grid-cols-5">
+              {STEPS.map((step, i) => (
+                <li key={step.title} className="flex flex-col bg-[#fff] p-6">
+                  <span className="text-[34px] font-semibold leading-none text-[#23408F]">{i + 1}</span>
+                  <h3 className="mt-4 text-[18px] font-semibold text-[#1B1F27]">{step.title}</h3>
+                  <p className="mt-2 flex-1 text-[14.5px] leading-relaxed text-[#4A515E]">{step.text}</p>
+                  <p className="mt-5 border-t border-dashed border-[#C5CAD3] pt-3 text-[13px] text-[#5E6573]">{step.sample}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </section>
 
-              <div className="mt-4 space-y-2.5">
-                {STEPS.map((s, i) => (
-                  <div
-                    key={s.label}
-                    className="flex items-center gap-3 rounded-xl border border-[color:var(--relay-line)] bg-[#f4f1e9] px-3 py-2.5"
-                  >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[#17221f] text-[#e8f1b5]">
-                      <s.icon className="h-4 w-4" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">{s.label}</p>
-                      <div className="mt-1 h-1 overflow-hidden rounded-full bg-[color:var(--relay-line-strong)]">
-                        <span
-                          className="block h-full rounded-full bg-gradient-to-r from-[#9fbe80] to-[#e8f1b5]"
-                          style={{ width: `${[100, 82, 61, 34][i]}%` }}
-                        />
-                      </div>
-                    </div>
-                    {i === 0 ? (
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[#66825e]" />
-                    ) : (
-                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[color:var(--relay-muted)]" />
-                    )}
+        {/* Features */}
+        <section id="features" className="scroll-mt-16 border-b border-[#DDE0E6] bg-[#F4F5F7]">
+          <div className="mx-auto max-w-[1180px] px-5 py-16 sm:px-8 md:py-24">
+            <h2 className="max-w-[24ch] text-[32px] font-semibold leading-[1.1] tracking-[-0.02em] text-[#1B1F27] sm:text-[40px]">Everything on the desk</h2>
+            <div className="mt-14 space-y-16 md:space-y-24">
+              {features.map((f, i) => (
+                <article key={f.title} className="grid items-center gap-8 md:grid-cols-2 md:gap-14">
+                  <div className={i % 2 ? 'md:order-2' : ''}>
+                    <h3 className="text-[24px] font-semibold tracking-[-0.01em] text-[#1B1F27] sm:text-[28px]">{f.title}</h3>
+                    <p className="mt-3 max-w-[52ch] text-[16.5px] leading-relaxed text-[#4A515E]">{f.text}</p>
+                    <ul className="mt-5 space-y-2">
+                      {f.points.map((p) => (
+                        <li key={p} className="flex gap-2.5 text-[15px] text-[#262B34]"><Check className="mt-0.5 h-4 w-4 shrink-0 text-[#23408F]" />{p}</li>
+                      ))}
+                    </ul>
                   </div>
-                ))}
-              </div>
-
-              <div className="mt-4 grid grid-cols-3 gap-2 text-center">
-                {[
-                  { k: 'Leads', v: '1,240' },
-                  { k: 'Sent', v: '512' },
-                  { k: 'Replies', v: '37' },
-                ].map((m) => (
-                  <div key={m.k} className="rounded-xl bg-[#17221f] px-2 py-3 text-[#f4f1e9]">
-                    <p className="text-lg font-semibold">{m.v}</p>
-                    <p className="text-[11px] uppercase tracking-wide text-[color:var(--relay-muted-dark)]">{m.k}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-      {/* BENEFITS STRIP — Framer Motion owns these (no GSAP data-attrs here) */}
-      <section className="border-y border-[color:var(--relay-line)] bg-[#e9e8dc]">
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, margin: '-80px' }}
-          transition={{ duration: 0.6, ease: 'easeOut' }}
-          className="mx-auto grid max-w-6xl grid-cols-2 gap-px px-5 py-1 sm:px-8 lg:grid-cols-4"
-        >
-          {BENEFITS.map((b) => (
-            <motion.div
-              key={b.text}
-              whileHover={{ y: -3 }}
-              transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-              className="flex items-center gap-3 px-2 py-6"
-            >
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#f4f1e9] text-[#66825e]">
-                <b.icon className="h-5 w-5" />
-              </span>
-              <span className="text-sm font-medium leading-snug">{b.text}</span>
-            </motion.div>
-          ))}
-        </motion.div>
-      </section>
-
-      {/* MARQUEE / TICKER */}
-      <section className="bg-[#17221f] py-6 text-[#f4f1e9]">
-        <div className="marquee">
-          <div className="marquee-track">
-            {[...MARQUEE, ...MARQUEE].map((item, i) => (
-              <span
-                key={`${item}-${i}`}
-                className="inline-flex shrink-0 items-center gap-2 rounded-full border border-[color:var(--relay-line-dark)] px-4 py-1.5 text-sm text-[color:var(--relay-muted-dark)]"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-[#9fbe80]" />
-                {item}
-              </span>
-            ))}
-          </div>
-        </div>
-      </section>
-      {/* STAT BAND — count-ups on dark surface */}
-      <section className="bg-[#17221f] text-[#f4f1e9]">
-        <div className="mx-auto max-w-6xl px-5 sm:px-8">
-          <div className="stat-band overflow-hidden rounded-2xl border border-[color:var(--relay-line-dark)]">
-            {STAT_BAND.map((s) => (
-              <div key={s.label} className="bg-[#17221f] px-6 py-10 text-center sm:text-left">
-                <p className="stat-num text-4xl font-semibold tracking-tight sm:text-5xl">
-                  <span data-count={s.value}>0</span>
-                  <span>{s.suffix}</span>
-                </p>
-                <p className="mt-2 text-sm text-[color:var(--relay-muted-dark)]">{s.label}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-      {/* HOW IT WORKS — sticky visual + scroll-tracked steps */}
-      <section id="workflow" data-flow className="mx-auto max-w-6xl px-5 py-24 sm:px-8 lg:py-32">
-        <div className="flow-grid">
-          <div className="flow-visual">
-            <p className="text-sm font-medium uppercase tracking-widest text-[color:var(--relay-moss)]">
-              How it works
-            </p>
-            <h2 data-split className="mt-3 text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
-              Four stages, fully automated.
-            </h2>
-            <p className="mt-4 max-w-md text-[color:var(--relay-muted)]">
-              Watch the pipeline move from a blank sheet to a booked call. Run it hands-off, or drive
-              every stage yourself in manual mode.
-            </p>
-
-            <div className="mt-8 flex items-baseline gap-4">
-              <span data-flow-current className="text-5xl font-semibold tabular-nums text-[#17221f]">01</span>
-              <span data-flow-current-label className="text-lg font-medium text-[color:var(--relay-muted)]">
-                Discover
-              </span>
-            </div>
-            <div className="flow-bar mt-4 max-w-md">
-              <div data-flow-progress className="flow-bar-fill" />
-            </div>
-
-            <button
-              onClick={primaryCta}
-              data-magnetic
-              className="mt-8 inline-flex items-center gap-2 rounded-full bg-[#17221f] px-6 py-3 text-sm font-semibold text-[#f4f1e9] shadow-sm transition-shadow hover:shadow-xl"
-            >
-              {accessGranted ? 'Open Relay' : 'Request access'}
-              <ArrowUpRight className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="space-y-5">
-            {STEPS.map((s, i) => (
-              <div
-                key={s.label}
-                data-flow-step
-                data-flow-label={s.label}
-                className="flow-step rounded-2xl border border-[color:var(--relay-line-strong)] bg-[#f4f1e9] p-6"
-              >
-                <div className="flex items-center gap-3">
-                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#17221f] text-[#e8f1b5]">
-                    <s.icon className="h-5 w-5" />
-                  </span>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-sm font-semibold tabular-nums text-[color:var(--relay-moss)]">
-                      {String(i + 1).padStart(2, '0')}
-                    </span>
-                    <h3 className="text-lg font-semibold">{s.label}</h3>
-                  </div>
-                </div>
-                <p className="mt-3 leading-relaxed text-[color:var(--relay-muted)]">{s.text}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-      {/* THE JOURNEY — scroll-triggered slide deck: initial setup → booked call.
-         Desktop pins the stage and crossfades slides; mobile stacks them. */}
-      <section id="features" data-journey className="journey border-t border-[color:var(--relay-line-dark)] bg-[#17221f] text-[#f4f1e9]">
-        <div data-journey-pin className="journey-pin mx-auto max-w-6xl px-5 sm:px-8">
-          <div className="max-w-2xl">
-            <p className="text-sm font-medium uppercase tracking-widest text-[#9fbe80]">
-              Everything Relay does
-            </p>
-            <h2 data-split className="mt-3 text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
-              The whole engine, stage by stage.
-            </h2>
-            <p data-reveal className="mt-4 max-w-xl text-[color:var(--relay-muted-dark)]">
-              From an empty sheet to a booked call — six stages, one continuous run. Every stage feeds
-              the next and writes back to your Google Sheet.
-            </p>
-          </div>
-
-          <div className="journey-grid mt-10">
-            <aside className="journey-rail">
-              <ol className="space-y-1">
-                {JOURNEY.map((s, i) => (
-                  <li key={s.label}>
-                    <div data-journey-rail className="journey-rail-item flex items-center gap-3 rounded-xl px-3 py-2">
-                      <span className="journey-rail-num text-sm font-semibold tabular-nums">
-                        {String(i + 1).padStart(2, '0')}
-                      </span>
-                      <span className="text-sm font-medium">{s.label}</span>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-              <div className="journey-rail-track mt-5">
-                <div data-journey-progress className="flow-bar-fill" />
-              </div>
-            </aside>
-            <div className="journey-slides">
-              {JOURNEY.map((s, i) => (
-                <article
-                  key={s.label}
-                  data-journey-slide
-                  className="journey-slide rounded-3xl border border-[color:var(--relay-line-dark)] bg-[#0f1613] p-8 sm:p-10"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="grid h-14 w-14 place-items-center rounded-2xl bg-[#17221f] text-[#e8f1b5]">
-                      <s.icon className="h-7 w-7" />
-                    </span>
-                    <span className="text-xs font-semibold uppercase tracking-widest text-[#9fbe80]">
-                      {s.label}
-                    </span>
-                  </div>
-                  <p className="mt-6 text-6xl font-semibold tabular-nums tracking-tight sm:text-7xl">
-                    <span className="stat-num">{String(i + 1).padStart(2, '0')}</span>
-                    <span className="text-[color:var(--relay-muted)]"> / {String(JOURNEY.length).padStart(2, '0')}</span>
-                  </p>
-                  <h3 className="mt-4 text-2xl font-semibold leading-tight sm:text-3xl">{s.title}</h3>
-                  <p className="mt-3 max-w-xl leading-relaxed text-[color:var(--relay-muted-dark)]">{s.text}</p>
-                  <ul className="mt-6 flex flex-wrap gap-2">
-                    {s.tags.map((t) => (
-                      <li
-                        key={t}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--relay-line-dark)] bg-[#17221f] px-3 py-1 text-xs font-medium text-[color:var(--relay-muted-dark)]"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5 text-[#9fbe80]" />
-                        {t}
-                      </li>
-                    ))}
-                  </ul>
+                  <div className={i % 2 ? 'md:order-1' : ''}>{f.visual}</div>
                 </article>
               ))}
             </div>
           </div>
-        </div>
-      </section>
-      {/* HORIZONTAL SHOWCASE — pinned + scroll-scrubbed on desktop, native swipe elsewhere */}
-      <section data-hscroll className="hscroll bg-[#17221f] py-20 text-[#f4f1e9]">
-        <div className="hscroll-inner" data-hscroll-track>
-          {/* lead panel */}
-          <div className="hscroll-panel">
-            <div className="flex h-full flex-col justify-center">
-              <p className="text-sm font-medium uppercase tracking-widest text-[#9fbe80]">
-                One run, end to end
-              </p>
-              <h2 className="mt-3 text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
-                What a single Relay run looks like.
-              </h2>
-              <p className="mt-4 max-w-sm text-[color:var(--relay-muted-dark)]">
-                Scroll across a real pipeline — from the first Google search to the meeting on your
-                calendar.
-              </p>
-              <span className="mt-6 inline-flex items-center gap-2 text-sm text-[color:var(--relay-muted-dark)]">
-                <ArrowUpRight className="h-4 w-4 rotate-45" />
-                Keep scrolling
-              </span>
+        </section>
+
+        {/* Safety */}
+        <section className="bg-[#1B1F27]">
+          <div className="mx-auto max-w-[1180px] px-5 py-16 sm:px-8 md:py-24">
+            <div className="grid gap-10 lg:grid-cols-[1fr_1.6fr] lg:gap-16">
+              <div>
+                <h2 className="text-[32px] font-semibold leading-[1.1] tracking-[-0.02em] text-[#fff] sm:text-[40px]">Careful with your Gmail and your name</h2>
+                <p className="mt-4 max-w-[46ch] text-[16.5px] leading-relaxed text-[#B7BDC8]">Cold email only works if it reaches the inbox and reads like you wrote it. These rules are built in.</p>
+              </div>
+              <dl className="grid gap-x-10 sm:grid-cols-2">
+                {SAFETY.map(([title, text]) => (
+                  <div key={title} className="border-t border-[#3A404C] py-5">
+                    <dt className="text-[16px] font-semibold text-[#fff]">{title}</dt>
+                    <dd className="mt-1.5 text-[14.5px] leading-relaxed text-[#B7BDC8]">{text}</dd>
+                  </div>
+                ))}
+              </dl>
             </div>
           </div>
+        </section>
 
-          {SHOWCASE.map((s, i) => (
-            <div key={s.label} className="hscroll-panel">
-              <div className="relative flex h-full flex-col justify-between overflow-hidden rounded-3xl border border-[color:var(--relay-line-dark)] bg-[#0f1613] p-8">
-                {/* internet image (Unsplash) sits behind the content, dimmed + gradient-masked */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={s.img}
-                  alt=""
-                  aria-hidden="true"
-                  loading="lazy"
-                  className="showcase-img pointer-events-none absolute inset-0 h-full w-full object-cover opacity-40"
-                />
-                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0f1613] via-[#0f1613]/85 to-[#0f1613]/25" />
-                <div className="relative z-10 flex items-center justify-between">
-                  <span className="grid h-12 w-12 place-items-center rounded-2xl bg-[#17221f]/80 text-[#e8f1b5] backdrop-blur-sm">
-                    <s.icon className="h-6 w-6" />
-                  </span>
-                  <span className="text-sm tabular-nums text-[color:var(--relay-muted-dark)]">
-                    {String(i + 1).padStart(2, '0')} / {String(SHOWCASE.length).padStart(2, '0')}
-                  </span>
+        {/* Who it suits */}
+        <section className="border-b border-[#DDE0E6]">
+          <div className="mx-auto grid max-w-[1180px] gap-8 px-5 py-16 sm:px-8 md:grid-cols-[1fr_1.4fr] md:py-20">
+            <h2 className="text-[28px] font-semibold leading-[1.15] tracking-[-0.02em] text-[#1B1F27] sm:text-[34px]">Works for any local business with a website, or without one</h2>
+            <div>
+              <p className="text-[16.5px] leading-relaxed text-[#4A515E]">Clinics, trades, shops and services that win customers locally are the easiest to help. A few searches that work well:</p>
+              <ul className="mt-5 flex flex-wrap gap-2">
+                {['dentist', 'physiotherapist', 'accountant', 'solicitor', 'plumber', 'roofer', 'HVAC contractor', 'beauty salon', 'wedding photographer', 'driving school', 'veterinary clinic', 'plumber in Leeds'].map((k) => (
+                  <li key={k} className="rounded-[5px] border border-[#C5CAD3] bg-[#fff] px-3 py-1.5 text-[14px] text-[#262B34]">{k}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        {/* Access */}
+        <section className="bg-[#ECEEF1]">
+          <div className="mx-auto max-w-[1180px] px-5 py-16 sm:px-8 md:py-20">
+            <div className="airmail-frame rounded-[10px] p-[7px]">
+              <div className="flex flex-col items-start justify-between gap-8 rounded-[5px] bg-[#fff] p-7 sm:p-10 md:flex-row md:items-center">
+                <div>
+                  <h2 className="text-[28px] font-semibold leading-tight tracking-[-0.02em] text-[#1B1F27] sm:text-[34px]">Invite-only</h2>
+                  <p className="mt-2 max-w-[56ch] text-[16px] leading-relaxed text-[#4A515E]">
+                    Only Google accounts the owner approves can sign in. Email us with the account you&rsquo;d like to use and we&rsquo;ll add it.
+                  </p>
                 </div>
-                <div className="relative z-10">
-                  <p className="stat-num text-6xl font-semibold tracking-tight">{s.stat}</p>
-                  <p className="mt-1 text-lg font-medium capitalize text-[#f4f1e9]">{s.label}</p>
-                  <p className="mt-4 leading-relaxed text-[color:var(--relay-muted-dark)]">{s.text}</p>
+                <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
+                  <a href={`mailto:${SUPPORT}?subject=${encodeURIComponent('Access to the outreach desk')}`} className="desk-btn justify-center !px-5 !py-3"><Mail className="h-4 w-4" /> {SUPPORT}</a>
+                  <button type="button" onClick={onStart} className="desk-btn-quiet justify-center !px-5 !py-3">I have access</button>
                 </div>
               </div>
             </div>
-          ))}
-        </div>
-      </section>
-      {/* PRICING */}
-      <section id="pricing" className="py-24 lg:py-32">
-        <div className="mx-auto max-w-6xl px-5 sm:px-8">
-          <div className="max-w-2xl">
-            <p className="text-sm font-medium uppercase tracking-widest text-[color:var(--relay-moss)]">
-              Pricing
-            </p>
-            <h2 data-split className="mt-3 text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
-              Plans that scale with your pipeline.
-            </h2>
-            <p data-reveal className="mt-4 text-[color:var(--relay-muted)]">
-              Every plan includes AI generation, the Sheets CRM, and reply monitoring. Upgrade as
-              you add inboxes and volume.
-            </p>
           </div>
+        </section>
+      </main>
 
-          <div className="mt-12 grid grid-cols-1 gap-6 lg:grid-cols-3">
-            {PRICING.map((p) => (
-              <div
-                key={p.name}
-                data-reveal
-                className={`min-w-0 rounded-2xl border p-7 ${
-                  p.highlight
-                    ? 'border-transparent bg-[#17221f] text-[#f4f1e9] shadow-[0_30px_70px_-40px_rgba(23,34,31,0.7)]'
-                    : 'border-[color:var(--relay-line-strong)] bg-[#f4f1e9]'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="text-lg font-semibold">{p.name}</h3>
-                  {p.highlight && (
-                    <span className="rounded-full bg-[#e8f1b5] px-2.5 py-1 text-xs font-medium text-[#17221f]">
-                      Most popular
-                    </span>
-                  )}
-                </div>
-                <p className={`mt-1 text-sm ${p.highlight ? 'text-[color:var(--relay-muted-dark)]' : 'text-[color:var(--relay-muted)]'}`}>
-                  {p.tagline}
-                </p>
-                <p className="mt-5 flex items-baseline gap-1">
-                  <span className="text-4xl font-semibold tracking-tight">{p.price}</span>
-                  <span className={p.highlight ? 'text-[color:var(--relay-muted-dark)]' : 'text-[color:var(--relay-muted)]'}>
-                    {p.cadence}
-                  </span>
-                </p>
-                <button
-                  onClick={primaryCta}
-                  className={`mt-6 inline-flex w-full items-center justify-center gap-1.5 rounded-full px-5 py-3 text-sm font-semibold transition-transform hover:-translate-y-0.5 ${
-                    p.highlight
-                      ? 'bg-[#e8f1b5] text-[#17221f]'
-                      : 'bg-[#17221f] text-[#f4f1e9]'
-                  }`}
-                >
-                  {accessGranted ? 'Open Relay' : 'Request access'}
-                  <ArrowUpRight className="h-4 w-4" />
-                </button>
-                <ul className="mt-6 space-y-3 text-sm">
-                  {p.features.map((f) => (
-                    <li key={f} className="flex items-start gap-2.5">
-                      <CheckCircle2 className={`mt-0.5 h-4 w-4 shrink-0 ${p.highlight ? 'text-[#9fbe80]' : 'text-[#66825e]'}`} />
-                      <span className={p.highlight ? 'text-[#f4f1e9]' : ''}>{f}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-      {/* ACCESS FORM */}
-      <section id="access" className="bg-[#17221f] py-24 text-[#f4f1e9] lg:py-32">
-        <div className="mx-auto max-w-2xl px-5 sm:px-8">
-          <div className="text-center">
-            <p className="text-sm font-medium uppercase tracking-widest text-[#9fbe80]">
-              Request access
-            </p>
-            <h2 data-split className="mt-3 text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
-              Get on the early-access list.
-            </h2>
-            <p className="mx-auto mt-4 max-w-lg text-[color:var(--relay-muted-dark)]">
-              Relay is rolling out by invitation. Tell us a little about your outreach and our team
-              will set up your workspace.
-            </p>
-          </div>
-
-          <div className="mt-10 rounded-2xl border border-[color:var(--relay-line-dark)] bg-[#0f1613] p-6 sm:p-8">
-            {status === 'success' ? (
-              <div className="py-6 text-center">
-                <span className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-[#e8f1b5] text-[#17221f]">
-                  <CheckCircle2 className="h-7 w-7" />
-                </span>
-                <h3 className="mt-5 text-xl font-semibold">Request received 🎉</h3>
-                <p className="mx-auto mt-3 max-w-md text-[color:var(--relay-muted-dark)]">
-                  Thanks — our team will review your details and reach out shortly to set up your
-                  access. Access is granted manually while we finish rolling out, so there&apos;s
-                  nothing more to do right now.
-                </p>
-                <button
-                  onClick={onStart}
-                  className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-[#9fbe80] underline-offset-4 hover:underline"
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                  Already have access? Sign in
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleSubmit} className="space-y-4">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="text-sm text-[color:var(--relay-muted-dark)]">Name</span>
-                    <input
-                      name="name"
-                      required
-                      autoComplete="name"
-                      className="mt-1.5 w-full rounded-xl border border-[color:var(--relay-line-dark)] bg-[#17221f] px-4 py-2.5 text-sm text-[#f4f1e9] outline-none placeholder:text-[color:var(--relay-muted)] focus:border-[#9fbe80]"
-                      placeholder="Jane Doe"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="text-sm text-[color:var(--relay-muted-dark)]">Work email</span>
-                    <input
-                      name="email"
-                      type="email"
-                      required
-                      autoComplete="email"
-                      className="mt-1.5 w-full rounded-xl border border-[color:var(--relay-line-dark)] bg-[#17221f] px-4 py-2.5 text-sm text-[#f4f1e9] outline-none placeholder:text-[color:var(--relay-muted)] focus:border-[#9fbe80]"
-                      placeholder="jane@company.com"
-                    />
-                  </label>
-                </div>
-                <label className="block">
-                  <span className="text-sm text-[color:var(--relay-muted-dark)]">Company website</span>
-                  <input
-                    name="company"
-                    className="mt-1.5 w-full rounded-xl border border-[color:var(--relay-line-dark)] bg-[#17221f] px-4 py-2.5 text-sm text-[#f4f1e9] outline-none placeholder:text-[color:var(--relay-muted)] focus:border-[#9fbe80]"
-                    placeholder="company.com"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-sm text-[color:var(--relay-muted-dark)]">What are you hoping to automate?</span>
-                  <textarea
-                    name="message"
-                    rows={3}
-                    className="mt-1.5 w-full resize-none rounded-xl border border-[color:var(--relay-line-dark)] bg-[#17221f] px-4 py-2.5 text-sm text-[#f4f1e9] outline-none placeholder:text-[color:var(--relay-muted)] focus:border-[#9fbe80]"
-                    placeholder="A few words about your outreach…"
-                  />
-                </label>
-
-                {status === 'error' && (
-                  <p className="text-sm text-[#e8b5b5]">{errorMsg}</p>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={status === 'loading'}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#e8f1b5] px-6 py-3 text-sm font-semibold text-[#17221f] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {status === 'loading' ? (
-                    <><Loader2 className="h-4 w-4 animate-spin" /> Sending…</>
-                  ) : (
-                    <>Request access <ArrowUpRight className="h-4 w-4" /></>
-                  )}
-                </button>
-                <p className="text-center text-xs text-[color:var(--relay-muted)]">
-                  No spam. We only use your details to set up access.
-                </p>
-              </form>
-            )}
-          </div>
-        </div>
-      </section>
-      {/* FOOTER */}
-      <footer className="border-t border-[color:var(--relay-line)] bg-[#f4f1e9]">
-        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-5 py-10 text-sm text-[color:var(--relay-muted)] sm:flex-row sm:px-8">
-          <div className="flex items-center gap-2 font-semibold text-[#17221f]">
-            <span className="grid h-7 w-7 place-items-center rounded-md bg-[#17221f] text-[#e8f1b5]">
-              <Zap className="h-3.5 w-3.5" strokeWidth={2.4} />
-            </span>
-            Relay
-          </div>
-          <p>© {new Date().getFullYear()} Relay. AI outreach, end to end.</p>
-          <div className="flex items-center gap-6">
-            <a href="#features" className="transition-colors hover:text-[#17221f]">Features</a>
-            <a href="#pricing" className="transition-colors hover:text-[#17221f]">Pricing</a>
-            <button onClick={onStart} className="transition-colors hover:text-[#17221f]">Sign in</button>
-          </div>
+      <footer className="border-t border-[#DDE0E6] bg-[#fff]">
+        <div className="mx-auto flex max-w-[1180px] flex-col gap-4 px-5 py-8 text-[14px] text-[#5E6573] sm:flex-row sm:items-center sm:justify-between sm:px-8">
+          <span>&copy; {new Date().getFullYear()} The Dev Scales</span>
+          <nav className="flex flex-wrap gap-5">
+            <a href="/handbook" className="hover:text-[#1B1F27]">Handbook</a>
+            <a href="/handbook#privacy" className="hover:text-[#1B1F27]">Data and permissions</a>
+            <a href={`mailto:${SUPPORT}`} className="hover:text-[#1B1F27]">{SUPPORT}</a>
+            <a href="#top" className="inline-flex items-center gap-1 hover:text-[#1B1F27]"><ArrowDown className="h-3.5 w-3.5 rotate-180" /> Back to top</a>
+          </nav>
         </div>
       </footer>
-    </main>
+    </div>
   );
 }

@@ -1,3 +1,4 @@
+import { filterAllowedUserIds } from '../services/accessList';
 import { google } from 'googleapis';
 import { getAuthenticatedClient } from '../services/googleAuth';
 import { supabase } from '../services/supabase';
@@ -55,10 +56,12 @@ export class GmailMonitor {
 
     if (error || !users) return;
 
-    for (const u of users) {
-      await this.checkRepliesForUser(u.user_id);
-      await this.checkBookings(u.user_id);
-      await this.runAutomaticFollowups(u.user_id);
+    // Accounts whose access was removed are skipped, so their inbox is not read.
+    const allowed = await filterAllowedUserIds(users.map((u) => u.user_id));
+    for (const userId of allowed) {
+      await this.checkRepliesForUser(userId);
+      await this.checkBookings(userId);
+      await this.runAutomaticFollowups(userId);
     }
   }
 

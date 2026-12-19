@@ -1,3 +1,5 @@
+import accessRoutes from './routes/access';
+import { isAllowed } from './services/accessList';
 
 import express from 'express';
 import http from 'http';
@@ -117,6 +119,7 @@ io.use(async (socket, next) => {
     if (!token) return next(new Error('unauthorized'));
     const { data, error } = await supabase.auth.getUser(token);
     if (error || !data.user) return next(new Error('unauthorized'));
+    if (!(await isAllowed(data.user.email))) return next(new Error('no_access'));
     socket.data.userId = data.user.id;
     next();
   } catch {
@@ -147,6 +150,7 @@ app.use('/api/campaigns', campaignRoutes);
 app.use('/api/qa', qaRoutes);
 app.use('/api/test-mode', testModeRoutes);
 app.use('/api/leads', leadRoutes);
+app.use('/api/access', accessRoutes);
 
 const PORT = process.env.PORT || 5000;
 if (process.env.NODE_ENV !== 'test' && !process.env.SKIP_SERVER_LISTEN) {

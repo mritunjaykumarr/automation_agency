@@ -14,6 +14,7 @@ import { CollectedData } from '../components/CollectedData';
 import { CountryFlag } from '../components/CountryFlag';
 import { TestModeTab } from '../components/TestModeTab';
 import { LandingPage } from '../components/LandingPage';
+import { NoAccess } from '../components/NoAccess';
 import type { EmailFilterKey } from '../components/insightsTypes';
 
 interface ScraperState {
@@ -306,6 +307,21 @@ export default function Home() {
     }
   }, [session]);
 
+  // Is this Google account on the access list? Older backends without the
+  // lock answer 404, and then the app behaves as before.
+  const [access, setAccess] = useState<{ allowed: boolean; owner: boolean; email: string } | null>(null);
+  useEffect(() => {
+    if (!session?.access_token) { setAccess(null); return; }
+    let cancelled = false;
+    fetch(`${BACKEND_URL}/api/access/me`, { headers: { Authorization: `Bearer ${session.access_token}` } })
+      .then(async (res) => {
+        const data = res.ok ? await res.json() : null;
+        if (!cancelled) setAccess(data ? { allowed: !!data.allowed, owner: !!data.owner, email: data.email || '' } : { allowed: true, owner: false, email: '' });
+      })
+      .catch(() => { if (!cancelled) setAccess({ allowed: true, owner: false, email: '' }); });
+    return () => { cancelled = true; };
+  }, [session?.access_token]);
+
   if (isLoading) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-[#ECEEF1]">
@@ -315,6 +331,16 @@ export default function Home() {
   }
 
   if (!session) return <LandingPage onStart={() => router.push('/login')} />;
+
+  if (!access) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-[#ECEEF1]">
+        <Loader2 className="h-6 w-6 animate-spin text-[#23408F]" />
+      </div>
+    );
+  }
+
+  if (!access.allowed) return <NoAccess email={access.email || user?.email || ''} onSignOut={logout} />;
 
   const sendAction = async (endpoint: string, body?: unknown) => {
     try {
@@ -515,16 +541,16 @@ export default function Home() {
       <div className="flex min-h-0 flex-1">
         <aside className="hidden w-60 shrink-0 flex-col border-r border-[#DDE0E6] bg-[#fff] md:flex">
           <div className="flex items-center gap-2.5 px-5 pb-5 pt-5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-[5px] bg-[#23408F] text-[15px] font-bold text-[#fff]">A</span>
-            <span className="text-[15px] font-semibold leading-tight">AI Automation<br /><span className="font-normal text-[#5E6573]">Agency</span></span>
+            <span className="flex h-8 w-8 items-center justify-center rounded-[5px] bg-[#23408F] text-[15px] font-bold text-[#fff]">D</span>
+            <span className="text-[15px] font-semibold leading-tight">The Dev Scales<br /><span className="font-normal text-[#5E6573]">Outreach desk</span></span>
           </div>
           <nav className="flex flex-1 flex-col gap-0.5 px-3" aria-label="Main">
             {NAV_MAIN.map((item) => <NavButton key={item.tab} item={item} />)}
             <div className="my-3 border-t border-[#DDE0E6]" />
             {NAV_MORE.map((item) => <NavButton key={item.tab} item={item} />)}
-            <button type="button" onClick={() => router.push('/qa')} className="flex w-full items-center gap-3 rounded-[5px] px-3 py-2 text-left text-[14px] text-[#363C47] hover:bg-[#F4F5F7]">
-              <BookOpen className="h-[17px] w-[17px] text-[#848B98]" strokeWidth={1.8} /> Help and checks
-            </button>
+            <a href="/handbook" target="_blank" rel="noreferrer" className="flex w-full items-center gap-3 rounded-[5px] px-3 py-2 text-left text-[14px] text-[#363C47] hover:bg-[#F4F5F7]">
+              <BookOpen className="h-[17px] w-[17px] text-[#848B98]" strokeWidth={1.8} /> Handbook
+            </a>
           </nav>
           <div className="border-t border-[#DDE0E6] px-5 py-4">
             <div className="truncate text-[13px] font-semibold" title={user?.email}>{username}</div>
@@ -538,7 +564,7 @@ export default function Home() {
         <main className="min-w-0 flex-1">
           {/* Small screens: the same pages as a scrolling row */}
           <div className="flex items-center justify-between border-b border-[#DDE0E6] bg-[#fff] px-4 py-3 md:hidden">
-            <span className="text-[15px] font-semibold">AI Automation Agency</span>
+            <span className="text-[15px] font-semibold">The Dev Scales</span>
             <button type="button" onClick={logout} className="inline-flex items-center gap-1.5 text-[13px] text-[#5E6573]"><LogOut className="h-3.5 w-3.5" /> Sign out</button>
           </div>
           <nav className="flex gap-1 overflow-x-auto border-b border-[#DDE0E6] bg-[#fff] px-3 py-2 md:hidden" aria-label="Main">
@@ -767,7 +793,7 @@ export default function Home() {
             ) : activeTab === 'analytics' ? (
               <Analytics onStart={openNewSearch} />
             ) : activeTab === 'settings' ? (
-              <SettingsTab />
+              <SettingsTab owner={access.owner} />
             ) : (
               <TestModeTab session={session} />
             )}
