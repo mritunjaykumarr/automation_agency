@@ -98,6 +98,9 @@ export function verifyClickUrl(token: string, url: string, signature: string): b
  * localhost would be a broken link for the person who receives the email.
  */
 export function addTracking(html: string, campaignId?: string, userId?: string, rowIndex?: number): string {
+  // EMAIL_TRACKING=false sends links exactly as written and no hidden image.
+  // Better for inbox placement of cold email; opens and clicks are then not counted.
+  if (/^(false|off|0|no)$/i.test(String(process.env.EMAIL_TRACKING || '').trim())) return html;
   const base = (process.env.BACKEND_URL || '').replace(/\/+$/, '');
   const isPublic = /^https:\/\//i.test(base) && !/localhost|127\.0\.0\.1/i.test(base);
   if (!isPublic || !campaignId || !userId || rowIndex === undefined) return html;
