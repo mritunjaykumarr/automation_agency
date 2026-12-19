@@ -1,6 +1,9 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
+import { Download } from 'lucide-react';
+import { TOUR } from '../../content/tour';
 
 export const metadata: Metadata = {
   title: 'Handbook | The Dev Scales outreach desk',
@@ -46,6 +49,26 @@ function Term({ name, children }: { name: string; children: ReactNode }) {
   );
 }
 
+function Shot({ id }: { id: string }) {
+  const item = TOUR.find((t) => t.id === id);
+  if (!item) return null;
+  return (
+    <figure className="!my-6">
+      <div className="overflow-hidden rounded-[8px] border border-[#C5CAD3]">
+        <Image src={item.image} alt={`${item.name} screen with numbered pointers`} width={item.width} height={item.height} sizes="(min-width: 1024px) 760px, 100vw" className="h-auto w-full" />
+      </div>
+      <ol className="!mt-4 grid list-none gap-x-6 gap-y-2.5 !pl-0 sm:grid-cols-2">
+        {item.pointers.map((p) => (
+          <li key={p.n} className="!mt-0 flex gap-2.5 text-[14.5px] leading-snug">
+            <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-[12px] font-bold text-[#fff]" style={{ background: p.color }}>{p.n}</span>
+            {p.label}
+          </li>
+        ))}
+      </ol>
+    </figure>
+  );
+}
+
 function Note({ children }: { children: ReactNode }) {
   return <p className="!my-5 rounded-[6px] border-l-4 border-[#23408F] bg-[#F2F5FB] px-4 py-3 text-[15px] text-[#1B3272]">{children}</p>;
 }
@@ -62,6 +85,7 @@ export default function HandbookPage() {
           </Link>
           <nav className="flex items-center gap-2 text-[14px]">
             <Link href="/" className="hidden px-2 text-[#363C47] hover:text-[#1B1F27] sm:inline">Home</Link>
+            <a href="/The-Dev-Scales-Handbook.pdf" download className="desk-btn-quiet !py-2"><Download className="h-4 w-4" /><span className="hidden sm:inline">Download PDF</span><span className="sm:hidden">PDF</span></a>
             <Link href="/login" className="desk-btn !py-2">Sign in</Link>
           </nav>
         </div>
@@ -88,6 +112,13 @@ export default function HandbookPage() {
           <p className="mt-4 text-[18px] leading-relaxed text-[#4A515E]">
             Everything the app does, in plain words: how it finds businesses, what it writes, when it sends, and what it keeps.
           </p>
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-[8px] border border-[#DDE0E6] bg-[#fff] px-5 py-4">
+            <div>
+              <div className="text-[15.5px] font-semibold text-[#1B1F27]">Keep a copy</div>
+              <div className="text-[14px] text-[#5E6573]">The full handbook as a PDF: 23 pages, every screen with coloured pointers.</div>
+            </div>
+            <a href="/The-Dev-Scales-Handbook.pdf" download className="desk-btn"><Download className="h-4 w-4" /> Download PDF</a>
+          </div>
 
           <div className="mt-12 space-y-12">
             <Section id="overview" title="How it works">
@@ -97,7 +128,7 @@ export default function HandbookPage() {
                 <li><strong>Collect.</strong> It opens each business&rsquo;s own website and copies the email and phone number shown there. Every email is checked before it&rsquo;s used.</li>
                 <li><strong>Research.</strong> For the leads you pick, the AI reads the website and notes what the business does and what could be improved.</li>
                 <li><strong>Write.</strong> The AI writes a short, personal email for each lead, based on that research. You can read and edit every email.</li>
-                <li><strong>Send and follow up.</strong> Approved emails go out from your own Gmail, a few a day. The app watches for replies and sends your booking link to anyone who wants to talk.</li>
+                <li><strong>Send and follow up.</strong> Approved emails go out from your Gmail or your own domain, a few a day. The app watches for replies and sends your booking link to anyone who wants to talk.</li>
               </ol>
               <Note>Nothing is invented. The app only uses businesses that appear on Google and emails printed on their own websites. It never guesses addresses like info@ or sales@.</Note>
             </Section>
@@ -125,6 +156,7 @@ export default function HandbookPage() {
                 <Term name="Business address">Required in business emails to the US and Canada. It appears in small print at the bottom.</Term>
               </dl>
               <p>The preview on the right shows exactly how the signature will look.</p>
+              <Shot id="sender-prompt" />
               <h3>3. Choose the address your emails come from</h3>
               <p>Right after you sign in, the app asks <em>Which address should your emails come from?</em> The list shows your Gmail itself and every address you have added in Gmail under <em>Settings, Accounts, Send mail as</em>, for example <code>info@yourdomain.com</code>. You can change it any time in <em>Settings</em>, under <em>Send emails from</em>.</p>
               <ul>
@@ -138,6 +170,7 @@ export default function HandbookPage() {
 
             <Section id="find" title="Finding leads">
               <p>On <em>Find leads</em>, click <em>New search</em> and fill in the form.</p>
+              <Shot id="new-search" />
               <dl>
                 <Term name="Business types">The kinds of business to find, separated by commas: <code>dentist, physiotherapist, accountant</code>. To focus on one city, write it out: <code>plumber in Leeds</code>.</Term>
                 <Term name="Countries">United Kingdom, United States and Canada. Pick one or more.</Term>
@@ -151,6 +184,7 @@ export default function HandbookPage() {
                 </Term>
               </dl>
               <h3>While a search runs</h3>
+              <Shot id="find-leads" />
               <p>The top of the screen says what is happening now, for example &ldquo;Searching for dentist in United Kingdom&rdquo; and the website being read. Below it:</p>
               <dl>
                 <Term name="Businesses found">Businesses Google returned for your search.</Term>
@@ -167,6 +201,7 @@ export default function HandbookPage() {
 
             <Section id="leads" title="My leads">
               <p><em>My leads</em> holds every lead from every search. Use the filters to narrow the list: <em>With email</em>, <em>With phone</em>, <em>No website</em>, <em>Ready to send</em>, <em>Needs review</em> and <em>Sent</em>. The search box finds a lead by name, email, phone or business type.</p>
+              <Shot id="my-leads" />
               <h3>What each status means</h3>
               <dl>
                 <Term name="New">Saved, nothing done yet.</Term>
@@ -229,6 +264,7 @@ export default function HandbookPage() {
 
             <Section id="campaigns" title="Campaigns and Google Sheets">
               <p>Each search becomes a campaign with its own Google Sheet in your Google Drive. The sheet holds every lead with their details, the research, the email and its status, so you can share or filter it like any spreadsheet.</p>
+              <Shot id="campaigns" />
               <p>Each campaign card shows the totals (leads, valid emails, analysed, ready, sent, replies and meetings) and the stage the campaign is at.</p>
               <dl>
                 <Term name="Manual mode">Each stage waits for you. Use the buttons on the card: <em>Run AI analysis</em>, <em>Generate emails</em>, <em>Send campaign</em>, <em>Check replies</em> and <em>Run follow-ups</em>.</Term>
@@ -238,10 +274,12 @@ export default function HandbookPage() {
             </Section>
 
             <Section id="results" title="Results">
+              <Shot id="results" />
               <p><em>Results</em> shows what your outreach has done: leads found per day, emails sent, replies and meetings, and which business types and countries give you the most leads with emails. Use it to decide which searches to repeat.</p>
             </Section>
 
             <Section id="test" title="Test mode">
+              <Shot id="test-mode" />
               <p>Test mode lets you try every step on one business before you write to real leads. Enter an inbox you can open, such as your own Gmail, and any website. The app researches that website, writes an email and sends it to your inbox. You can then reply to it to see how replies and booking links are handled. Your real leads are not touched.</p>
             </Section>
 
@@ -253,6 +291,7 @@ export default function HandbookPage() {
                 <li>Every 5 minutes, each receiving Gmail finds those exact emails. Any that landed in spam are moved to the inbox, all are marked read, and some are marked important.</li>
                 <li>About half get a short reply in the same thread, 15 minutes to 2 hours later. The sender&rsquo;s Gmail rescues and reads the reply too.</li>
               </ol>
+              <Shot id="warmup" />
               <p>The page shows where each email landed: inbox, spam or never arrived. That doubles as a daily inbox test. When most emails land in the inbox for a week or two, raise your cold-email limit slowly.</p>
               <p>Warm-up only reads the warm-up emails it sent, found by their exact message ID. Warm-up emails don&rsquo;t count towards your cold-email limit. <em>Send one now</em> sends a single warm-up email straight away so you can check it works.</p>
               <Note>Warm-up between your own accounts helps most with Gmail. Adding free Outlook or Yahoo accounts, and real replies from real people, helps more. It cannot make up for missing SPF, DKIM or DMARC records.</Note>
@@ -260,6 +299,7 @@ export default function HandbookPage() {
 
             <Section id="team" title="Settings and team access">
               <p><em>Settings</em> holds your sender details and a preview of your signature.</p>
+              <Shot id="settings" />
               <p>Owners also see <em>Who can sign in</em>:</p>
               <ul>
                 <li>Type a Google email and click <em>Give access</em>. That person can sign in straight away.</li>
