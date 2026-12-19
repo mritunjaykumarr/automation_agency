@@ -113,6 +113,9 @@ async function main() {
     assert.equal(link.searchParams.get('url'), 'https://acme.example/a?x=1&y=2');
     assert.ok(verifyClickUrl(token, link.searchParams.get('url')!, link.searchParams.get('s')!));
     assert.ok(!verifyClickUrl(token, 'https://evil.example', link.searchParams.get('s')!));
+    process.env.EMAIL_TRACKING = 'false';
+    assert.equal(addTracking(html, 'c', 'u', 2), html, 'switched off: links untouched, no pixel');
+    delete process.env.EMAIL_TRACKING;
   });
 
   await test('quoted text is removed from replies', () =>
