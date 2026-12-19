@@ -1,3 +1,5 @@
+import warmupRoutes from './routes/warmup';
+import { startWarmupWorker } from './workers/warmupWorker';
 import senderRoutes from './routes/sender';
 import accessRoutes from './routes/access';
 import { isAllowed } from './services/accessList';
@@ -32,6 +34,7 @@ const server = http.createServer(app);
 if (process.env.NODE_ENV !== 'test') {
   GmailMonitor.startMonitoring();
   AIWorker.startWorker();
+  startWarmupWorker();
 }
 
 const isProduction = process.env.NODE_ENV === 'production';
@@ -153,6 +156,7 @@ app.use('/api/test-mode', testModeRoutes);
 app.use('/api/leads', leadRoutes);
 app.use('/api/access', accessRoutes);
 app.use('/api/sender', senderRoutes);
+app.use('/api/warmup', warmupRoutes);
 
 const PORT = process.env.PORT || 5000;
 if (process.env.NODE_ENV !== 'test' && !process.env.SKIP_SERVER_LISTEN) {

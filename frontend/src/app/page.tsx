@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '../store/authStore';
-import { Play, BarChart3, LogOut, Loader2, StopCircle, Pause, RefreshCw, Search, FileSpreadsheet, Settings2, CheckCircle2, AlertTriangle, X, Download, Users, FolderOpen, FlaskConical, BookOpen, ChevronDown, ExternalLink } from 'lucide-react';
+import { Play, BarChart3, LogOut, Loader2, StopCircle, Pause, RefreshCw, Search, FileSpreadsheet, Settings2, CheckCircle2, AlertTriangle, X, Download, Users, FolderOpen, FlaskConical, BookOpen, ChevronDown, ExternalLink, Flame } from 'lucide-react';
 import { socket } from '../lib/socket';
 import { BACKEND_URL } from '../lib/api';
 import { MyLeads } from '../components/MyLeads';
@@ -16,6 +16,7 @@ import { TestModeTab } from '../components/TestModeTab';
 import { LandingPage } from '../components/LandingPage';
 import { NoAccess } from '../components/NoAccess';
 import { SenderPrompt } from '../components/SenderSettings';
+import { WarmupTab } from '../components/WarmupTab';
 import type { EmailFilterKey } from '../components/insightsTypes';
 
 interface ScraperState {
@@ -69,7 +70,7 @@ interface RawEmailRecord {
 
 
 
-type Tab = 'scraper' | 'leads' | 'campaigns' | 'analytics' | 'settings' | 'test-mode';
+type Tab = 'scraper' | 'leads' | 'campaigns' | 'analytics' | 'warmup' | 'settings' | 'test-mode';
 
 export default function Home() {
   const router = useRouter();
@@ -471,6 +472,7 @@ export default function Home() {
     { tab: 'analytics', label: 'Results', icon: BarChart3, help: 'Emails sent, replies and meetings booked.' },
   ];
   const NAV_MORE: { tab: Tab; label: string; icon: typeof Search; help: string }[] = [
+    { tab: 'warmup', label: 'Warm-up', icon: Flame, help: 'Build trust for your sending address by exchanging everyday emails between your accounts.' },
     { tab: 'settings', label: 'Settings', icon: Settings2, help: 'Your details, sender name and daily email limit.' },
     { tab: 'test-mode', label: 'Test mode', icon: FlaskConical, help: 'Try every step on one business before a real run.' },
   ];
@@ -821,6 +823,8 @@ export default function Home() {
               <CollectedData />
             ) : activeTab === 'analytics' ? (
               <Analytics onStart={openNewSearch} />
+            ) : activeTab === 'warmup' ? (
+              <WarmupTab />
             ) : activeTab === 'settings' ? (
               <SettingsTab owner={access.owner} />
             ) : (

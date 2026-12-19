@@ -80,6 +80,10 @@ While the Google Cloud app is in "Testing", also add each person as a test user 
 
 The public handbook is at `/handbook`.
 
+## Email warm-up
+
+The **Warm-up** page lets accounts in the app send each other everyday emails so Gmail learns to trust a new sending address. It needs the `warmup_messages` table (run `supabase/setup.sql` again) and at least two accounts with warm-up switched on. A background job runs every 5 minutes; `WARMUP_WORKER=false` stops it.
+
 ## Tests
 
 ```bash
