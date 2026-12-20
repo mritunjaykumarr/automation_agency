@@ -7,7 +7,7 @@ import {
   EmailErrorClassification,
 } from './EmailProvider';
 import { logger } from '../../utils/logger';
-import { resolveSenderHeaders, SenderNotReadyError } from '../senderIdentity';
+import { resolveSenderHeaders, SenderNotReadyError, recordSenderUse } from '../senderIdentity';
 
 /** Line breaks in a header value would let it add extra headers. */
 const oneLine = (value: string) => value.replace(/[\r\n]+/g, ' ').trim();
@@ -224,6 +224,7 @@ export class GmailProvider implements EmailProvider {
           });
           if (response.ok) {
             const data: any = await response.json().catch(() => ({}));
+            void recordSenderUse(options.userId, sender.fromEmail || '');
             return {
               success: true,
               messageId: data?.id || `n8n-${Date.now()}`,
@@ -245,6 +246,7 @@ export class GmailProvider implements EmailProvider {
         },
       });
 
+      void recordSenderUse(options.userId, sender.fromEmail || '');
       return {
         success: true,
         messageId: res.data.id || undefined,

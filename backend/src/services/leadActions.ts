@@ -1,3 +1,4 @@
+import { explainAiError } from './aiEngine';
 import { io } from '../index';
 import { supabase } from './supabase';
 import { logger } from '../utils/logger';
@@ -134,7 +135,7 @@ export function startLeadAction(userId: string, leads: any[], action: LeadAction
   update(userId, {});
   void run(userId, leads, action).catch((err: any) => {
     logger.error(`[LeadActions] ${action} failed for ${userId}: ${err.message}`);
-    update(userId, { status: 'failed', message: err.message });
+    update(userId, { status: 'failed', message: explainAiError(err) });
   });
   return states.get(userId)!;
 }

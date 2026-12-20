@@ -1,3 +1,4 @@
+import { explainAiError } from '../services/aiEngine';
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { generateAndQaEmail, researchLead, serializeResearch } from '../services/outreachEngine';
@@ -224,7 +225,7 @@ export async function dispatchTestEmail(req: AuthenticatedRequest, res: Response
     logger.error(`[TestMode] Error in dispatchTestEmail: ${err.message}`);
     res.status(500).json({
       success: false,
-      error: err.message || 'Internal server error while processing test email.',
+      error: explainAiError(err) || 'Internal server error while processing test email.',
     });
   }
 }

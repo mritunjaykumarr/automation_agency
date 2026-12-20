@@ -195,11 +195,31 @@ CREATE TABLE IF NOT EXISTS public.warmup_messages (
 CREATE INDEX IF NOT EXISTS warmup_messages_sender_idx ON public.warmup_messages (sender_user_id, sent_at DESC);
 CREATE INDEX IF NOT EXISTS warmup_messages_recipient_idx ON public.warmup_messages (recipient_user_id, status);
 
+-- ---------- Emails sent per From address ------------------------------
+-- '' in from_email is the account's main Gmail address.
+CREATE TABLE IF NOT EXISTS public.sender_usage (
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    from_email TEXT NOT NULL DEFAULT '',
+    sent_count INTEGER NOT NULL DEFAULT 0,
+    last_sent_at TIMESTAMPTZ,
+    PRIMARY KEY (user_id, from_email)
+);
+
+CREATE OR REPLACE FUNCTION public.bump_sender_usage(p_user UUID, p_email TEXT)
+RETURNS VOID LANGUAGE sql AS $$
+    INSERT INTO public.sender_usage (user_id, from_email, sent_count, last_sent_at)
+    VALUES (p_user, lower(coalesce(p_email, '')), 1, NOW())
+    ON CONFLICT (user_id, from_email)
+    DO UPDATE SET sent_count = public.sender_usage.sent_count + 1, last_sent_at = NOW();
+$$;
+REVOKE ALL ON FUNCTION public.bump_sender_usage(UUID, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bump_sender_usage(UUID, TEXT) TO service_role;
+
 -- ---------- Row level security and triggers --------------------------
 DO $$
 DECLARE t TEXT;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['user_tokens','leads','raw_email_records','campaigns','user_settings','user_profiles','allowed_users','warmup_messages'] LOOP
+    FOREACH t IN ARRAY ARRAY['user_tokens','leads','raw_email_records','campaigns','user_settings','user_profiles','allowed_users','warmup_messages','sender_usage'] LOOP
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
     END LOOP;
 

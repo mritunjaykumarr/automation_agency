@@ -1,3 +1,4 @@
+import { explainAiError } from '../services/aiEngine';
 import { chromium, Browser, BrowserContext } from 'playwright';
 import {
   researchLead,
@@ -30,8 +31,7 @@ export function isAIStageActive(campaignId: string): boolean {
 }
 
 function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
+  return explainAiError(error);
 }
 
 export function stopAIStage(campaignId: string, pauseOnly = false) {
