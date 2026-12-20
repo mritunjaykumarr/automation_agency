@@ -146,3 +146,43 @@ export async function resolveSenderHeaders(userId: string): Promise<{ from?: str
   }
   return headers;
 }
+
+export interface SenderUsage {
+  /** '' is the account's main address. */
+  email: string;
+  sent: number;
+  lastSentAt: string | null;
+}
+
+/**
+ * Counts one email sent from this address. Never throws: a failed count must
+ * not make a delivered email look failed.
+ */
+export async function recordSenderUse(userId: string, fromEmail: string): Promise<void> {
+  try {
+    const { error } = await supabase.rpc('bump_sender_usage', { p_user: userId, p_email: norm(fromEmail) });
+    if (error) logger.warn(`[Sender] Could not count the send for ${fromEmail || 'main address'}: ${error.message}. Run supabase/setup.sql.`);
+  } catch (err: any) {
+    logger.warn(`[Sender] Could not count the send: ${err?.message || err}`);
+  }
+}
+
+/** Emails sent from each address since counting began, plus warm-up emails. */
+export async function senderUsage(userId: string): Promise<{ sent: SenderUsage[]; warmup: Record<string, number> }> {
+  const sent: SenderUsage[] = [];
+  const { data, error } = await supabase.from('sender_usage').select('from_email, sent_count, last_sent_at').eq('user_id', userId);
+  if (!error) {
+    for (const row of data || []) {
+      sent.push({ email: norm(row.from_email as string), sent: Number(row.sent_count) || 0, lastSentAt: (row.last_sent_at as string) || null });
+    }
+  }
+  const warmup: Record<string, number> = {};
+  const w = await supabase.from('warmup_messages').select('from_email').eq('sender_user_id', userId);
+  if (!w.error) {
+    for (const row of w.data || []) {
+      const key = norm(row.from_email as string);
+      warmup[key] = (warmup[key] || 0) + 1;
+    }
+  }
+  return { sent, warmup };
+}

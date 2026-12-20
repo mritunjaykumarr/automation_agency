@@ -1,3 +1,4 @@
+import { aiKeyStatus, AI_KEY_INVALID_MESSAGE } from '../services/aiEngine';
 import { getSenderChoice } from '../services/senderIdentity';
 import { Router, Response } from 'express';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
@@ -194,11 +195,18 @@ router.get('/setup', handle(async (_req, res, userId) => {
     supabase.from('user_tokens').select('google_refresh_token').eq('user_id', userId).maybeSingle(),
   ]);
   const sender = await getSenderChoice(userId);
+  const aiKey = await aiKeyStatus();
   const checks = [
     { id: 'database', ok: leadsTable && settingsTable && emailTable && profileTable, needed: 'leads', label: 'Database is set up', fix: 'Run supabase/setup.sql in the Supabase SQL Editor.' },
     { id: 'search', ok: isSet('SERPER_API_KEY'), needed: 'leads', label: 'Search key added', fix: 'Set SERPER_API_KEY in backend/.env (serper.dev).' },
     { id: 'google', ok: Boolean(google.data?.google_refresh_token), needed: 'emails', label: 'Google account connected', fix: 'Sign out, then sign in with Google and allow Gmail and Sheets.' },
-    { id: 'ai', ok: isSet('GROQ_API_KEY'), needed: 'emails', label: 'AI key added', fix: 'Set GROQ_API_KEY in backend/.env (console.groq.com).' },
+    {
+      id: 'ai',
+      ok: aiKey === 'ok' || aiKey === 'unknown',
+      needed: 'emails',
+      label: aiKey === 'invalid' ? 'AI key rejected' : 'AI key added',
+      fix: aiKey === 'invalid' ? AI_KEY_INVALID_MESSAGE : 'Set GROQ_API_KEY on the backend server (console.groq.com/keys).',
+    },
     { id: 'sender', ok: sender.chosen, needed: 'emails', label: 'From address chosen', fix: 'Open Settings and pick which address your emails come from.' },
   ];
   res.json({ checks });

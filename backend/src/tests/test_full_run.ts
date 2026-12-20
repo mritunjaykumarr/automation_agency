@@ -44,7 +44,7 @@ for (const [, table, body] of setupSql.matchAll(/ALTER TABLE public\.(\w+)\n([\s
   for (const [, name] of body!.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)) columns[table!]!.add(name!);
 }
 
-const db: Record<string, Row[]> = { leads: [], raw_email_records: [], user_tokens: [], user_settings: [], user_profiles: [], allowed_users: [] };
+const db: Record<string, Row[]> = { leads: [], raw_email_records: [], user_tokens: [], user_settings: [], user_profiles: [], allowed_users: [], sender_usage: [], warmup_messages: [] };
 const missingTables = new Set<string>();
 let nextId = 1;
 
@@ -261,6 +261,14 @@ const fakeFetch: typeof fetch = async (input, init = {}) => {
       const token = new Headers(init.headers).get('authorization')?.replace('Bearer ', '') || '';
       if (token.startsWith('guest-')) return json({ id: token.slice(6), email: `${token.slice(6)}@guest.example` });
       return token.startsWith('token-') ? json({ id: token.slice(6), email: 'owner@me.example' }) : json({ message: 'invalid' }, 401);
+    }
+    if (url.pathname === '/rest/v1/rpc/bump_sender_usage') {
+      const { p_user, p_email } = JSON.parse(String(init.body || '{}'));
+      const key = String(p_email || '').toLowerCase();
+      const row = db.sender_usage!.find((r) => r.user_id === p_user && r.from_email === key);
+      if (row) { row.sent_count = Number(row.sent_count) + 1; row.last_sent_at = new Date().toISOString(); }
+      else db.sender_usage!.push({ user_id: p_user, from_email: key, sent_count: 1, last_sent_at: new Date().toISOString() });
+      return new Response(null, { status: 204 });
     }
     return database(url, init);
   }
@@ -540,6 +548,14 @@ async function main() {
     assert.equal((await send()).success, true);
     assert.doesNotMatch(sentMail.at(-1)!.raw, /^From:/m);
     assert.doesNotMatch(sentMail.at(-1)!.raw, /^Reply-To:/m);
+    await new Promise((r) => setTimeout(r, 50)); // counting happens just after the send
+    sendAsList.splice(1, 0, { sendAsEmail: 'info@toolout.example', displayName: 'ToolOut Team', verificationStatus: 'accepted' });
+    forgetSenderAddresses('u1');
+    const counted: any = await (await api('/api/sender?refresh=1')).json();
+    assert.equal(counted.counts['info@toolout.example'].sent, 1, 'one email went out from the alias');
+    assert.ok(counted.counts['owner@me.example'].sent >= 1, 'sends from the main address are counted too');
+    assert.equal(counted.counts['me@pending.example'].sent, 0);
+    assert.ok(counted.counts['info@toolout.example'].lastSentAt);
     sentMail.splice(before);
   });
 

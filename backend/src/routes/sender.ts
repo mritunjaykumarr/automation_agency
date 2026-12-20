@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { requireAuth, AuthenticatedRequest } from '../middleware/auth';
-import { getSenderChoice, listSenderAddresses, setSenderChoice, SenderNotReadyError } from '../services/senderIdentity';
+import { getSenderChoice, listSenderAddresses, setSenderChoice, SenderNotReadyError, senderUsage } from '../services/senderIdentity';
 import { logger } from '../utils/logger';
 
 const router = Router();
@@ -25,7 +25,21 @@ router.get('/', requireAuth as any, async (req: AuthenticatedRequest, res: Respo
     const primary = addresses.find((a) => a.primary)?.email || req.user?.email || '';
     const current = choice.fromEmail || primary;
     const currentOk = !choice.fromEmail || addresses.some((a) => a.email === choice.fromEmail && a.verified);
-    res.json({ addresses, choice, primary, current, currentOk });
+    // How many emails went out from each address ('' in the store = the main address).
+    const usage = await senderUsage(userId).catch(() => ({ sent: [], warmup: {} as Record<string, number> }));
+    const counts: Record<string, { sent: number; warmup: number; lastSentAt: string | null }> = {};
+    for (const a of addresses) counts[a.email] = { sent: 0, warmup: 0, lastSentAt: null };
+    for (const u of usage.sent) {
+      const key = u.email || primary;
+      const c = (counts[key] ||= { sent: 0, warmup: 0, lastSentAt: null });
+      c.sent += u.sent;
+      if (u.lastSentAt && (!c.lastSentAt || u.lastSentAt > c.lastSentAt)) c.lastSentAt = u.lastSentAt;
+    }
+    for (const [email, n] of Object.entries(usage.warmup)) {
+      const c = (counts[email] ||= { sent: 0, warmup: 0, lastSentAt: null });
+      c.warmup += n;
+    }
+    res.json({ addresses, choice, primary, current, currentOk, counts });
   } catch (err: any) {
     logger.warn(`[Sender] Listing addresses failed for ${userId}: ${err.message}`);
     res.status(409).json({ error: explain(err), choice });
