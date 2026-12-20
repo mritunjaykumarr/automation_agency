@@ -2,7 +2,7 @@
 
 import { LogOut, Mail } from 'lucide-react';
 
-export const SUPPORT_EMAIL = 'support@thedevscales.online';
+export const SUPPORT_EMAIL = 'info@thedevscales.online';
 
 /** Shown when someone signs in with a Google account that is not on the access list. */
 export function NoAccess({ email, onSignOut }: { email: string; onSignOut: () => void }) {

@@ -11,7 +11,7 @@ export interface AuthenticatedRequest extends Request {
 }
 
 export const NO_ACCESS_MESSAGE =
-  'This Google account does not have access. Ask support@thedevscales.online to add it.';
+  'This Google account does not have access. Ask info@thedevscales.online to add it.';
 
 async function readUser(req: AuthenticatedRequest, res: Response) {
   const authHeader = req.headers.authorization;

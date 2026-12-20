@@ -479,7 +479,7 @@ async function main() {
     const refused = await as('guest-g1', '/api/leads');
     assert.equal(refused.status, 403);
     assert.equal(((await refused.json()) as any).code, 'NO_ACCESS');
-    assert.deepEqual(await (await as('guest-g1', '/api/access/me')).json(), { email: 'g1@guest.example', allowed: false, owner: false, open: false, contact: 'support@thedevscales.online' });
+    assert.deepEqual(await (await as('guest-g1', '/api/access/me')).json(), { email: 'g1@guest.example', allowed: false, owner: false, open: false, contact: 'info@thedevscales.online' });
     assert.equal((await as('guest-g1', '/api/access/users', { method: 'POST', body: JSON.stringify({ email: 'g1@guest.example' }) })).status, 403, 'a stranger cannot add themselves');
 
     const added = await api('/api/access/users', { method: 'POST', body: JSON.stringify({ email: ' G1@Guest.example ', note: 'Designer' }) });

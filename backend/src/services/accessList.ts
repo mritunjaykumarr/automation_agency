@@ -12,7 +12,7 @@ import { logger } from '../utils/logger';
  * Set OPEN_ACCESS=true to switch the lock off (not recommended).
  */
 
-const DEFAULT_OWNER = 'support@thedevscales.online';
+const DEFAULT_OWNER = 'info@thedevscales.online';
 const CACHE_MS = 30_000;
 
 let cache: { emails: Set<string>; at: number } | null = null;

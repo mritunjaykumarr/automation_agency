@@ -140,7 +140,7 @@ const on = (id: string, extra: Partial<WarmupSettings> = {}) =>
     }
     assert.equal(firstName('priya.k@gmail.com'), 'Priya');
     assert.equal(firstName('Japjyot Singh'), 'Japjyot');
-    assert.equal(firstName('support@thedevscales.online'), '');
+    assert.equal(firstName('info@thedevscales.online'), '');
     const raw = parse(buildRaw({ from: '"Ünal" <a@b.c>', to: 'x@y.z', subject: 'Café plans', text: 'Hi <there> & you' }));
     assert.equal(raw.subject, 'Café plans');
     assert.equal(raw.text, 'Hi <there> & you');

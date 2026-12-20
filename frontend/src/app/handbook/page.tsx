@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   description: 'How the outreach desk finds businesses, researches them, writes emails, sends them from your Gmail and tracks replies.',
 };
 
-const SUPPORT = 'support@thedevscales.online';
+const SUPPORT = 'info@thedevscales.online';
 
 const SECTIONS: { id: string; title: string }[] = [
   { id: 'overview', title: 'How it works' },
