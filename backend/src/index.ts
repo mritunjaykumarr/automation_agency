@@ -1,5 +1,6 @@
 import warmupRoutes from './routes/warmup';
 import { startWarmupWorker } from './workers/warmupWorker';
+import { startDeliveryResumer } from './workers/deliveryResumer';
 import senderRoutes from './routes/sender';
 import accessRoutes from './routes/access';
 import { isAllowed } from './services/accessList';
@@ -35,6 +36,7 @@ if (process.env.NODE_ENV !== 'test') {
   GmailMonitor.startMonitoring();
   AIWorker.startWorker();
   startWarmupWorker();
+  startDeliveryResumer();
 }
 
 const isProduction = process.env.NODE_ENV === 'production';

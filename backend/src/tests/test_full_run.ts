@@ -22,6 +22,7 @@ Object.assign(process.env, {
   SERPER_BASE_URL: 'https://google.serper.dev',
   PLAYWRIGHT_BROWSERS_PATH: '/none', // no browser: the run has to manage without one
   OWNER_EMAILS: 'owner@me.example',
+  SEND_WINDOW_CHECK_MS: '200',
 });
 
 import assert from 'node:assert/strict';
@@ -44,7 +45,8 @@ for (const [, table, body] of setupSql.matchAll(/ALTER TABLE public\.(\w+)\n([\s
   for (const [, name] of body!.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)) columns[table!]!.add(name!);
 }
 
-const db: Record<string, Row[]> = { leads: [], raw_email_records: [], user_tokens: [], user_settings: [], user_profiles: [], allowed_users: [], sender_usage: [], warmup_messages: [] };
+// Send windows are off here so emails go out whatever the time; one step below turns them on.
+const db: Record<string, Row[]> = { leads: [], raw_email_records: [], user_tokens: [], user_settings: [{ user_id: 'u1', settings: { sendWindow: { enabled: false } } }], user_profiles: [], allowed_users: [], sender_usage: [], warmup_messages: [] };
 const missingTables = new Set<string>();
 let nextId = 1;
 
@@ -498,9 +500,37 @@ async function main() {
     const row = (await rowOf('office@city-plumb.example')).sheet_row_index;
     const approved = await api(`/api/campaigns/${campaign}/leads/${row}/approve`, { method: 'POST', body: JSON.stringify({ subject: 'Edited', body: '<p>My text</p>' }) });
     assert.equal(approved.status, 200);
+
+    // Send windows on, on a day that is not today anywhere: the email waits.
+    const day = ((new Date().getUTCDay() + 3) % 7) + 1;
+    const set = await api('/api/campaigns/sending-settings', { method: 'PUT', body: JSON.stringify({ sendWindow: { enabled: true, afternoon: false, days: [day], holidayBreak: false } }) });
+    assert.equal(set.status, 200);
     await api(`/api/campaigns/${campaign}/run-campaign`, { method: 'POST' });
+    const waiting = async () => ((await (await api('/api/campaigns/sending-settings')).json()) as any).schedule?.[campaign];
+    await until('waiting for its send window', async () => Boolean((await waiting())?.nextAt));
+    const plan = await waiting();
+    assert.equal(plan.waiting, 1);
+    assert.match(plan.reason, /next email goes out/);
+    assert.ok(new Date(plan.nextAt).getTime() > Date.now());
+    assert.ok(db.user_settings!.find((r) => r.user_id === 'u1')!.settings.deliveries?.[campaign], 'saved, so it carries on after a restart');
+    await wait(800);
+    assert.ok(!sentMail.some((m) => m.to === 'office@city-plumb.example'), 'nothing goes out before the window');
+
+    // A restart forgets the queue in memory; the saved list brings it back.
+    const states = (deliveryQueue as any).userStates as Map<string, any>;
+    for (const state of states.values()) Object.assign(state, { queue: [], activeRun: null });
+    states.clear();
+    assert.equal(await waiting(), undefined);
+    const { resumeDeliveries } = require('../workers/deliveryResumer') as typeof import('../workers/deliveryResumer');
+    await resumeDeliveries();
+    await until('waiting again after the restart', async () => (await waiting())?.waiting === 1);
+
+    // Windows off again: the waiting email goes out by itself.
+    await api('/api/campaigns/sending-settings', { method: 'PUT', body: JSON.stringify({ sendWindow: { enabled: false } }) });
     await until('approved email', () => sentMail.some((m) => m.to === 'office@city-plumb.example' && m.subject === 'Edited'));
     await until('row update', async () => (await rowOf('office@city-plumb.example')).email_status === 'Sent');
+    await until('no longer listed as waiting', () => !db.user_settings!.find((r) => r.user_id === 'u1')!.settings.deliveries?.[campaign]);
+    assert.equal(await waiting(), undefined);
   });
   await step('follow-ups are really sent after 3 days without a reply', async () => {
     const row = (await rowOf('office@city-plumb.example')).sheet_row_index;

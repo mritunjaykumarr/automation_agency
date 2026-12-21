@@ -4,6 +4,7 @@ import { supabase } from './supabase';
 import { logger } from '../utils/logger';
 import { accountSendingTracker } from './accountSendingTracker';
 import { deliveryQueue } from './deliveryQueue';
+import { timeIn } from './sendWindow';
 import { createLiveCRMSheet, getCampaignSheets, getSheetLeads, isReadyToSend, SheetLeadWriter } from './googleSheetsService';
 import { pipelineOrchestrator } from './pipelineOrchestrator';
 import { displayName, isDepartmentAddress } from './scraperExtraction';
@@ -25,6 +26,8 @@ export interface LeadActionState {
   message: string;
   done: number;
   total: number;
+  /** When queued emails start going out (ISO), if they wait for the leads' morning. */
+  nextAt?: string | undefined;
 }
 
 interface Target {
@@ -180,8 +183,14 @@ async function run(userId: string, selected: any[], action: LeadAction) {
     if (ready.length > batch.length) notes.unshift(`${ready.length - batch.length} are over your limit of ${account.dailyLimit} in 24 hours. Send them tomorrow.`);
     if (stopRequested.has(userId)) return update(userId, { status: 'stopped', message: 'Stopped. Nothing was sent.' });
     for (const [campaignId, only] of group(batch)) await deliveryQueue.startCampaignDelivery(campaignId, userId, only);
-    const started = batch.length ? `Sending ${plural(batch.length, 'email', 'emails')}, one every ${account.sendDelaySeconds} seconds.` : 'No email was sent.';
-    return update(userId, { status: 'completed', done: batch.length, total: batch.length, message: [started, ...notes].join(' ') });
+    let started = batch.length ? `Sending ${plural(batch.length, 'email', 'emails')}, one every ${account.sendDelaySeconds} seconds.` : 'No email was sent.';
+    const next = batch.length ? await deliveryQueue.nextSend(userId) : null;
+    let nextAt: string | undefined;
+    if (next && next.at.getTime() > Date.now() + 60_000) {
+      nextAt = next.at.toISOString();
+      started = `${plural(batch.length, 'email is', 'emails are')} queued and will go out in each lead's morning. The first goes ${timeIn(next.zone, next.at)} ${next.place} time.`;
+    }
+    return update(userId, { status: 'completed', done: batch.length, total: batch.length, nextAt, message: [started, ...notes].join(' ') });
   }
 
   const missing = open.filter((l) => !rows.has(l.email));

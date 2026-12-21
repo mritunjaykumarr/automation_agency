@@ -248,6 +248,10 @@ export default function HandbookPage() {
                 <li>You can change the limit and the gap on <em>Campaigns</em>, under <em>Configure safety limits</em>. The card there shows how many you have sent today and how many are left.</li>
                 <li>Opens and link clicks are counted when the app runs at a public web address.</li>
               </ul>
+              <h3>When emails go out</h3>
+              <p>An email is sent only once the search, the AI analysis and the writing are done and it is ready. It then waits for the start of the lead&rsquo;s working day, in their own time zone: 8&ndash;10 am, and 1&ndash;3 pm if you allow it, Monday to Friday. Nothing is sent from 24 December to 2 January.</p>
+              <p>The app works out where each lead is from the city in the search, then their phone number, then their country. In India time during winter, UK emails go out from 1:30 pm and US East Coast emails from 6:30 pm. <em>Settings</em> shows today&rsquo;s times in your own time zone, and you can change the days or turn this off there.</p>
+              <p>A waiting campaign shows <em>waiting for the right time</em> and when its next email goes out. Waiting emails carry on by themselves after the server restarts, but the server has to be awake: on Render&rsquo;s free plan, keep it awake with an uptime monitor.</p>
             </Section>
 
             <Section id="replies" title="Replies and meetings">
