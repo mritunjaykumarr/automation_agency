@@ -8,6 +8,9 @@ import { GmailMonitor } from '../workers/gmailMonitor';
 import { accountSendingTracker } from '../services/accountSendingTracker';
 import { isServiceKey } from '../services/serviceKnowledge';
 import { logger } from '../utils/logger';
+import { deserializeResearch, generateAndQaEmail } from '../services/outreachEngine';
+import { explainAiError } from '../services/aiEngine';
+import { SERVICE_LABELS } from '../services/serviceKnowledge';
 
 export const getCampaigns = async (req: Request, res: Response) => {
   const userId = (req as any).user?.id as string;
@@ -159,6 +162,73 @@ export const approveEmail = async (req: Request, res: Response) => {
       { range: 'AI', values: [[new Date().toISOString()]] },
     ]);
     return res.json({ message: 'Approved. It will be sent with the next email campaign run.' });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message });
+  }
+};
+
+/**
+ * Writes an email for a lead the AI held back (no clear problem found).
+ * The draft is saved for review; nothing is approved or sent here.
+ */
+export const writeAnyway = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  const rowIndex = parseInt(String(req.params.row), 10);
+  const service = String(req.body?.service || '');
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  if (!isServiceKey(service)) return res.status(400).json({ error: 'Choose a service to offer' });
+
+  try {
+    const lead = (await getSheetLeads(userId, id)).find((l) => l.sheet_row_index === rowIndex);
+    if (!lead) return res.status(404).json({ error: 'Lead not found in this campaign' });
+    if (['Sent', 'Sending'].includes(lead.email_status)) return res.status(409).json({ error: 'This email was already sent' });
+    const research = deserializeResearch(lead.ai_analysis || '');
+    if (!research) return res.status(400).json({ error: 'Run the AI analysis for this lead first.' });
+
+    // No problem was found, so the email offers the service as an idea instead of pointing at a fault.
+    const label = SERVICE_LABELS[service];
+    const email = await generateAndQaEmail(
+      {
+        ...research,
+        noStrongOpportunity: false,
+        recommendedService: service,
+        opportunity: `No clear problem was found on their website, so do not claim one. Mention one real fact about their business, then suggest how ${label.toLowerCase()} could help a business like theirs, as an idea for them to consider.`,
+      },
+      { userId, campaignId: id, rowIndex, contactName: lead.contact_name },
+    );
+    if (!email.body) return res.status(502).json({ error: 'The AI could not write this email. Try again, or write it yourself.' });
+
+    const note = email.qualityStatus === 'PASS' ? `Written on request (${label}). Read it, then approve.` : `Written on request (${label}). Quality check: ${email.qualityReason}`;
+    await updateSheetRowColumns(userId, id, rowIndex, [
+      { range: 'L', values: [['Manual Review']] },
+      { range: 'AJ', values: [[email.subject]] },
+      { range: 'AK', values: [[email.body]] },
+      { range: 'AH', values: [[note]] },
+      { range: 'AI', values: [[new Date().toISOString()]] },
+    ]);
+    return res.json({ subject: email.subject, body: email.body, note });
+  } catch (error: any) {
+    return res.status(500).json({ error: explainAiError(error) });
+  }
+};
+
+/** Leaves a lead out: it is never written to or sent, and no longer waits for review. */
+export const skipLead = async (req: Request, res: Response) => {
+  const userId = (req as any).user?.id as string;
+  const id = (req.params.id || '') as string;
+  const rowIndex = parseInt(String(req.params.row), 10);
+  if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+  try {
+    const lead = (await getSheetLeads(userId, id)).find((l) => l.sheet_row_index === rowIndex);
+    if (!lead) return res.status(404).json({ error: 'Lead not found in this campaign' });
+    if (['Sent', 'Sending'].includes(lead.email_status)) return res.status(409).json({ error: 'This email was already sent' });
+    await updateSheetRowColumns(userId, id, rowIndex, [
+      { range: 'L', values: [['Skipped']] },
+      { range: 'AH', values: [['Skipped by you']] },
+      { range: 'AI', values: [[new Date().toISOString()]] },
+    ]);
+    return res.json({ message: 'Skipped. This lead will not be emailed.' });
   } catch (error: any) {
     return res.status(500).json({ error: error.message });
   }

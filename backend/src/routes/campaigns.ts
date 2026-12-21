@@ -5,6 +5,8 @@ import {
   getCampaignLeads,
   updateCampaignMode,
   approveEmail,
+  writeAnyway,
+  skipLead,
   runAIAnalysis,
   setOutreachSettings,
   generateEmails,
@@ -34,6 +36,8 @@ router.get('/:id', getCampaignById as any);
 router.get('/:id/leads', getCampaignLeads as any);
 router.put('/:id/mode', updateCampaignMode as any);
 router.post('/:id/leads/:row/approve', approveEmail as any);
+router.post('/:id/leads/:row/write', writeAnyway as any);
+router.post('/:id/leads/:row/skip', skipLead as any);
 
 // Workflow service selection (research directions)
 router.post('/:id/outreach-settings', setOutreachSettings as any);

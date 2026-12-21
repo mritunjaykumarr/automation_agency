@@ -51,7 +51,7 @@ function workLeft(picks: PickedLead[] | null | undefined): Record<Step, number> 
   const open = picks.filter((l) => l.email && !CONTACTED.includes(l.email_status || ''));
   return {
     analyze: open.filter((l) => l.ai_analysis_status !== 'Completed').length,
-    write: open.filter((l) => !['Ready', 'Manual Review'].includes(l.email_generation_status || '')).length,
+    write: open.filter((l) => !['Ready', 'Manual Review', 'Skipped'].includes(l.email_generation_status || '')).length,
     send: open.filter((l) => l.email_generation_status === 'Ready').length,
   };
 }

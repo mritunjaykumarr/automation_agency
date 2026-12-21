@@ -242,6 +242,14 @@ export default function HandbookPage() {
                 <li>placeholders, exclamation marks and emoji</li>
               </ul>
               <p>If a check fails, the AI rewrites the email. If it still isn&rsquo;t right, the email is marked <em>Needs review</em> and is never sent on its own.</p>
+              <h3>Reviewing an email</h3>
+              <p>Open a lead marked <em>Needs review</em> (<em>Read email</em> in My leads, or <em>Review emails</em> on a campaign). Edit the subject or message if you like, then press <em>Approve for sending</em>. It then goes out with the next send, in the lead&rsquo;s morning.</p>
+              <p>Sometimes the window says <em>No email was written</em>. That means the AI found no clear problem on the website, so it held the email back instead of sending a generic pitch. You can then:</p>
+              <ul>
+                <li><strong>Write it anyway:</strong> pick the service to offer. The AI writes a gentle email that suggests it as an idea, without claiming anything is wrong. You read it and approve it.</li>
+                <li><strong>Write it yourself</strong> in the empty boxes.</li>
+                <li><strong>Skip this lead:</strong> it is marked <em>Skipped</em> and never emailed.</li>
+              </ul>
               <p>To review, open the email from My leads or from the campaign. You can edit the subject and text, then approve it. Approved emails become <em>Ready to send</em>.</p>
             </Section>
 
