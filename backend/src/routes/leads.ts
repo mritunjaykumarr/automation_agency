@@ -1,4 +1,13 @@
-import { aiKeyStatus, AI_KEY_INVALID_MESSAGE } from '../services/aiEngine';
+import {
+  aiKeyStatus,
+  AI_KEY_INVALID_MESSAGE,
+  getAiKeysSummary,
+  getUiAiKeys,
+  parseApiKeys,
+  setUiAiKeys,
+  testAllAiKeys,
+} from '../services/aiEngine';
+import { saveUserSettings } from '../services/userSettingsStore';
 import { getSenderChoice } from '../services/senderIdentity';
 import { Router, Response } from 'express';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
@@ -210,11 +219,44 @@ router.get('/setup', handle(async (_req, res, userId) => {
       ok: aiKey === 'ok' || aiKey === 'unknown',
       needed: 'emails',
       label: aiKey === 'invalid' ? 'AI key rejected' : 'AI key added',
-      fix: aiKey === 'invalid' ? AI_KEY_INVALID_MESSAGE : 'Set GROQ_API_KEY on the backend server (console.groq.com/keys).',
+      fix: aiKey === 'invalid' ? AI_KEY_INVALID_MESSAGE : 'Open Settings and paste Groq or OpenRouter API keys (or set GROQ_API_KEY in backend/.env).',
     },
     { id: 'sender', ok: sender.chosen, needed: 'emails', label: 'From address chosen', fix: 'Open Settings and pick which address your emails come from.' },
   ];
   res.json({ checks });
+}) as any);
+
+// ---- AI API keys (multiple Groq & OpenRouter keys with automatic rotation) ----
+router.get('/ai-keys', handle(async (_req, res) => {
+  res.json(getAiKeysSummary());
+}) as any);
+
+router.put('/ai-keys', handle(async (req, res, userId) => {
+  const mode = req.body?.mode === 'append' ? 'append' : 'replace';
+  const current = getUiAiKeys();
+
+  const nextGroq = req.body?.groqKeys !== undefined
+    ? parseApiKeys(mode === 'append' ? [...current.groqKeys, ...parseApiKeys(req.body.groqKeys)] : req.body.groqKeys)
+    : current.groqKeys;
+
+  const nextOpenRouter = req.body?.openrouterKeys !== undefined
+    ? parseApiKeys(mode === 'append' ? [...current.openrouterKeys, ...parseApiKeys(req.body.openrouterKeys)] : req.body.openrouterKeys)
+    : current.openrouterKeys;
+
+  setUiAiKeys(nextGroq, nextOpenRouter);
+  await saveUserSettings(userId, {
+    ai_keys: { groqKeys: nextGroq, openrouterKeys: nextOpenRouter },
+  });
+
+  res.json({
+    message: `Saved ${nextGroq.length} Groq key(s) and ${nextOpenRouter.length} OpenRouter key(s).`,
+    summary: getAiKeysSummary(),
+  });
+}) as any);
+
+router.post('/ai-keys/test', handle(async (_req, res) => {
+  const summary = await testAllAiKeys();
+  res.json({ summary });
 }) as any);
 
 export default router;

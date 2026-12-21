@@ -8,7 +8,8 @@ interface EnvVarSpec {
 }
 
 const ENV_SPECS: EnvVarSpec[] = [
-  { name: 'GROQ_API_KEY', required: true, placeholder: 'your_groq_api_key_here', description: 'Groq AI API key (https://console.groq.com/keys)' },
+  { name: 'GROQ_API_KEY', required: false, placeholder: 'your_groq_api_key_here', description: 'Groq AI API key(s), comma-separated or pasted in Settings (https://console.groq.com/keys)' },
+  { name: 'OPENROUTER_API_KEY', required: false, placeholder: 'your_openrouter_api_key_here', description: 'OpenRouter API key(s) fallback (https://openrouter.ai/keys)' },
   { name: 'GOOGLE_CLIENT_ID', required: true, placeholder: 'your_google_client_id', description: 'Google OAuth Client ID' },
   { name: 'GOOGLE_CLIENT_SECRET', required: true, placeholder: 'your_google_client_secret', description: 'Google OAuth Client Secret' },
   { name: 'SUPABASE_URL', required: true, placeholder: 'your-project-id', description: 'Supabase project URL' },

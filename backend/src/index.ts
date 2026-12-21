@@ -15,6 +15,7 @@ import scraperRoutes from './routes/scraper';
 import trackingRoutes from './routes/tracking';
 import { GmailMonitor } from './workers/gmailMonitor';
 import { AIWorker } from './workers/aiWorker';
+import { loadSavedAiKeysFromDb } from './services/aiEngine';
 import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
 import { logger } from './utils/logger';
@@ -33,6 +34,7 @@ const server = http.createServer(app);
 
 // Start Background Workers
 if (process.env.NODE_ENV !== 'test') {
+  loadSavedAiKeysFromDb();
   GmailMonitor.startMonitoring();
   AIWorker.startWorker();
   startWarmupWorker();

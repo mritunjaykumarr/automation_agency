@@ -1,4 +1,4 @@
-import { groq, GROQ_MODEL } from './aiEngine';
+import { groq, GROQ_MODEL, hasAnyAiKey } from './aiEngine';
 import type { SearchResult } from './googleSearchClient';
 import { logger } from '../utils/logger';
 
@@ -18,7 +18,7 @@ export function looksLikeArticle(result: { title?: string | undefined }): boolea
 /** Keeps the results that are the website of one real business of the wanted type. */
 export async function filterProspects(keyword: string, country: string, results: SearchResult[]): Promise<SearchResult[]> {
   const candidates = results.filter((result) => !looksLikeArticle(result));
-  if (candidates.length === 0 || !process.env.GROQ_API_KEY) return candidates;
+  if (candidates.length === 0 || !hasAnyAiKey()) return candidates;
 
   const list = candidates
     .map((r, i) => `${i}. ${r.url.slice(0, 120)} | ${(r.title || '').slice(0, 100)} | ${(r.snippet || '').slice(0, 160)}`)
