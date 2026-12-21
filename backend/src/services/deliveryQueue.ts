@@ -81,6 +81,11 @@ class DeliveryQueue {
     return state;
   }
 
+  /** Whether this campaign has emails waiting or being sent now. */
+  public isCampaignQueued(userId: string, campaignId: string): boolean {
+    return this.getUserState(userId).queue.some((q) => q.campaignId === campaignId);
+  }
+
   public waitingCount(userId: string): number {
     return this.getUserState(userId).queue.length;
   }

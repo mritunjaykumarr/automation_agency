@@ -459,6 +459,15 @@ async function main() {
     assert.equal((await rowOf('info@bright-dental.example')).email_generation_status, 'Ready');
     assert.equal((await rowOf('office@city-plumb.example')).email_generation_status, 'Manual Review');
   });
+  await step('pressing Write analyses the leads that need it first, then writes them', async () => {
+    const row = (await rowOf('info@bright-dental.example')).sheet_row_index;
+    await updateSheetRowColumns('u1', campaign, row, [{ range: 'K', values: [['Failed']] }, { range: 'L', values: [['Failed']] }]);
+    assert.equal((await getCampaignSheets('u1')).find((c) => c.id === campaign).write_todo, 0, 'not analysed, so not counted as ready to write');
+    const started: any = await runEmailGenerationForCampaign(campaign, 'u1', undefined, { prepare: true });
+    assert.equal(started.analysingFirst, 1);
+    await until('analysed, then written', async () => (await rowOf('info@bright-dental.example')).email_generation_status === 'Ready');
+    assert.equal((await rowOf('info@bright-dental.example')).ai_analysis_status, 'Completed');
+  });
   await step('a note containing the word "limit" does not block the campaign', async () => {
     const info = (await getCampaignSheets('u1')).find((c) => c.id === campaign);
     assert.equal(info.send_limit_reached, false);

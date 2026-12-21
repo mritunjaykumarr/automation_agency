@@ -20,6 +20,25 @@ interface JobControl {
 
 const activeJobs = new Map<string, JobControl>();
 
+/** Campaigns whose emails are written as soon as the AI analysis running now finishes. */
+const writeAfterAnalysis = new Set<string>();
+
+const hasEmail = (l: any) => l.email && l.email !== 'N/A';
+const isContacted = (l: any) => ['Sent', 'Sending', 'Bounced', 'Check Manually'].includes(l.email_status);
+/** Leads that still need an email written. */
+export const needsWriting = (l: any) => hasEmail(l) && !isContacted(l) && ['', 'Pending', 'Generating', 'Failed'].includes(l.email_generation_status || '');
+/** Leads that must be analysed before their email can be written. Failed analyses only when retrying. */
+export const needsAnalysis = (l: any, retryFailed: boolean) =>
+  hasEmail(l) && ['', 'Pending', 'Analyzing', ...(retryFailed ? ['Failed'] : [])].includes(l.ai_analysis_status || '');
+
+/** After an analysis that was started for writing, write the emails. */
+function writeIfAsked(campaignId: string, userId: string) {
+  if (!writeAfterAnalysis.delete(campaignId)) return;
+  // Automatic campaigns already go on to writing by themselves.
+  if (pipelineOrchestrator.getCampaignMode(campaignId, userId) === 'automatic') return;
+  setTimeout(() => void runEmailGenerationForCampaign(campaignId, userId), 1000);
+}
+
 /** Limits a step to the rows a user picked. The campaign's next step is then not started. */
 export interface StageSelection {
   rows: Set<number>;
@@ -115,7 +134,10 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
         completed: allLeads.length,
       });
       // Notify orchestrator for potential auto-chaining
-      if (!selection) await pipelineOrchestrator.onAIAnalysisCompleted(userId, campaignId);
+      if (!selection) {
+        await pipelineOrchestrator.onAIAnalysisCompleted(userId, campaignId);
+        writeIfAsked(campaignId, userId);
+      }
       return;
     }
 
@@ -270,7 +292,10 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
       );
 
       // Notify orchestrator
-      if (!selection) await pipelineOrchestrator.onAIAnalysisCompleted(userId, campaignId);
+      if (!selection) {
+        await pipelineOrchestrator.onAIAnalysisCompleted(userId, campaignId);
+        writeIfAsked(campaignId, userId);
+      }
     }
   } catch (error: unknown) {
     const message = getErrorMessage(error);
@@ -295,11 +320,40 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
 /**
  * Runs Personalized Email Generation for all pending leads in the selected campaign sheet
  */
-export async function runEmailGenerationForCampaign(campaignId: string, userId: string, selection?: StageSelection) {
+/**
+ * Writes the emails. With `prepare` (a person pressed the button), leads that
+ * are not analysed yet are analysed first (failed ones are tried again), and
+ * the writing follows by itself. Returns what was started.
+ */
+export async function runEmailGenerationForCampaign(
+  campaignId: string,
+  userId: string,
+  selection?: StageSelection,
+  options: { prepare?: boolean } = {},
+): Promise<{ analysingFirst: number; waitingForAnalysis: boolean } | void> {
   const controlKey = `${campaignId}-generation`;
   if (activeJobs.has(controlKey)) {
     logger.warn(`[AIWorker] Email Generation is already active for campaign ${campaignId}`);
     return;
+  }
+
+  if (options.prepare && !selection) {
+    // Analysis running already: write when it finishes.
+    if (activeJobs.has(`${campaignId}-analysis`)) {
+      writeAfterAnalysis.add(campaignId);
+      return { analysingFirst: 0, waitingForAnalysis: true };
+    }
+    const leads = await getSheetLeads(userId, campaignId);
+    const toAnalyse = leads.filter((l) => needsWriting(l) && needsAnalysis(l, true));
+    if (toAnalyse.length) {
+      writeAfterAnalysis.add(campaignId);
+      // Failed analyses are tried again: put them back to pending first.
+      for (const lead of toAnalyse.filter((l) => l.ai_analysis_status === 'Failed')) {
+        await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [{ range: 'K', values: [['Pending']] }]);
+      }
+      void runAIAnalysisForCampaign(campaignId, userId);
+      return { analysingFirst: toAnalyse.length, waitingForAnalysis: false };
+    }
   }
   const control: JobControl = { isPaused: false, isStopped: false };
   activeJobs.set(controlKey, control);
@@ -307,8 +361,10 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
   try {
     const allLeads = (await getSheetLeads(userId, campaignId)).filter((l) => !selection || selection.rows.has(l.sheet_row_index));
     // ONLY process leads whose email generation is Pending or Failed, with valid email
+    // Only analysed leads are written; the others wait for their analysis (nothing is marked failed).
     const pendingLeads = allLeads.filter(
       (l) =>
+        l.ai_analysis_status === 'Completed' &&
         l.email &&
         l.email !== 'N/A' &&
         // Terminal states are skipped for idempotency. 'Manual Review' means the

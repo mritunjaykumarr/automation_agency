@@ -299,7 +299,7 @@ export function CollectedData() {
   const toggleGlobalMode = async (newMode: 'automatic' | 'manual') => {
     setGlobalMode(newMode);
     try {
-      await fetch(`${BACKEND_URL}/api/campaigns/global/mode`, {
+      const res = await fetch(`${BACKEND_URL}/api/campaigns/global/mode`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -307,6 +307,8 @@ export function CollectedData() {
         },
         body: JSON.stringify({ automation_mode: newMode, is_global: true }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (newMode === 'automatic') showToast(data.started ? `Auto mode is on. Started: ${data.started}.` : 'Auto mode is on. Every step runs by itself from now on.', 'success');
       fetchCampaigns();
     } catch (err) {
       console.error('Failed to update global mode:', err);
@@ -316,7 +318,7 @@ export function CollectedData() {
   const toggleCampaignMode = async (campaignId: string, currentMode: 'automatic' | 'manual') => {
     const nextMode = currentMode === 'automatic' ? 'manual' : 'automatic';
     try {
-      await fetch(`${BACKEND_URL}/api/campaigns/${campaignId}/mode`, {
+      const res = await fetch(`${BACKEND_URL}/api/campaigns/${campaignId}/mode`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -324,6 +326,10 @@ export function CollectedData() {
         },
         body: JSON.stringify({ automation_mode: nextMode }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (nextMode === 'automatic') {
+        showToast(data.started ? `Auto mode is on. Started ${data.started}; the next steps follow by themselves.` : 'Auto mode is on. Nothing is waiting right now; new leads go through every step by themselves.', 'success');
+      }
       fetchCampaigns();
     } catch (err) {
       console.error('Failed to update campaign mode:', err);
@@ -1037,7 +1043,13 @@ export function CollectedData() {
                     },
                     {
                       action: 'generate-emails', stage: 'Email Generation', label: '2. Write emails', icon: Mail, todo: c.write_todo, failed: c.write_failed,
-                      confirm: ['Write emails?', 'The AI writes an email for each lead that does not have one yet. Nothing is sent.', 'Write emails'],
+                      confirm: [
+                        'Write emails?',
+                        (c.ai_todo || 0) > 0
+                          ? `${c.ai_todo} ${c.ai_todo === 1 ? 'lead is' : 'leads are'} not analysed yet. The AI analyses them first, then writes an email for every lead that needs one. Nothing is sent.`
+                          : 'The AI writes an email for each lead that does not have one yet. Nothing is sent.',
+                        'Write emails',
+                      ],
                     },
                     {
                       action: 'run-campaign', stage: 'Email Campaign', label: '3. Send emails', icon: Send, todo: c.send_todo, failed: 0,
@@ -1048,7 +1060,8 @@ export function CollectedData() {
                   return steps.map((step) => {
                     const Icon = step.icon;
                     const running = busyStage === step.stage;
-                    const done = step.todo === 0;
+                    const analyseFirst = step.action === 'generate-emails' ? c.ai_todo || 0 : 0;
+                    const done = step.todo === 0 && analyseFirst === 0;
                     const sendBlocked = step.action === 'run-campaign' && limitReached && !done;
                     // Nothing to send yet because emails are still being written or reviewed.
                     const nothingYet =
@@ -1059,8 +1072,9 @@ export function CollectedData() {
                     else if (done) note = 'done';
                     else if (sendBlocked) note = 'daily limit reached';
                     else if (step.todo === undefined) note = '';
-                    else if (step.failed && step.failed === step.todo) note = `${step.todo} to retry`;
-                    else note = `${step.todo} left${step.failed ? `, ${step.failed} to retry` : ''}`;
+                    else if (analyseFirst && !step.todo) note = `${analyseFirst} to analyse first`;
+                    else if (step.failed && step.failed === step.todo) note = `${step.todo} to retry${analyseFirst ? `, ${analyseFirst} to analyse first` : ''}`;
+                    else note = `${step.todo} left${step.failed ? `, ${step.failed} to retry` : ''}${analyseFirst ? `, ${analyseFirst} to analyse first` : ''}`;
                     const locked = running || done || sendBlocked;
                     const style = done && !nothingYet
                       ? 'border-emerald-500/40 text-emerald-300'
