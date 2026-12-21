@@ -65,6 +65,8 @@ function sanitizeScrapedText(text: string): string {
 
 function safeJsonParse<T>(raw: string | null | undefined): T | null {
   if (!raw) return null;
+  // Some free models think out loud before the answer, or wrap it in a code block.
+  raw = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```(?:json)?/gi, '').trim();
   try {
     return JSON.parse(raw) as T;
   } catch {

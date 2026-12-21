@@ -23,6 +23,7 @@ Object.assign(process.env, {
   PLAYWRIGHT_BROWSERS_PATH: '/none', // no browser: the run has to manage without one
   OWNER_EMAILS: 'owner@me.example',
   SEND_WINDOW_CHECK_MS: '200',
+  OPENROUTER_API_KEY: 'test',
 });
 
 import assert from 'node:assert/strict';
@@ -295,6 +296,14 @@ const fakeFetch: typeof fetch = async (input, init = {}) => {
   }
   if (url.hostname.endsWith('googleapis.com')) return googleApi(url, init);
   if (url.hostname === 'api.groq.com') return groqApi(init);
+  if (url.hostname === 'openrouter.ai') {
+    if (url.pathname === '/api/v1/key') return json({ data: { label: 'test' } });
+    // Same answers as Groq; a used-up free allowance answers like OpenRouter does.
+    if (limitedModels.has('openrouter/free') || limitedModels.has('*')) {
+      return json({ error: { message: 'Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day', code: 429 } }, 429, { 'x-ratelimit-reset': String(Date.now() + 5 * 3_600_000) });
+    }
+    return groqApi(init);
+  }
   if (url.hostname === 'api.calendly.com') {
     if (url.pathname === '/users/me') return json({ resource: { uri: 'https://api.calendly.com/users/1' } });
     if (url.pathname === '/event_types') return json({ collection: [{ uri: 'event-1', active: true }] });
@@ -438,7 +447,7 @@ async function main() {
     await runAIAnalysisForCampaign(campaign, 'u1');
     assert.equal((await rowOf('info@bright-dental.example')).ai_analysis_status, before, 'the lead is left to be tried again, not marked as failed again');
     const explained = require('../services/aiEngine').explainAiError(new (require('../services/aiEngine').AiLimitError)(Date.now() + 80 * 60_000));
-    assert.match(explained, /free limit at Groq is used up\. It is available again in about 1 hour 20 minutes/);
+    assert.match(explained, /free limit at Groq and OpenRouter is used up\. It is available again in about 1 hour 20 minutes/);
     limitedModels.clear();
     resetAiLimits();
   });
@@ -451,7 +460,14 @@ async function main() {
     assert.ok(usedModels.length > 0 && usedModels.every((m) => m === 'openai/gpt-oss-20b'), usedModels.join());
     const engine = require('../services/aiEngine') as typeof import('../services/aiEngine');
     assert.match(engine.aiModelStatus().find((m) => m.model === 'llama-3.3-70b-versatile')!.refused!, /do not have access/);
-    assert.match(engine.explainAiError(new engine.AiModelsError()), /can't use any of the AI models/);
+    assert.match(engine.explainAiError(new engine.AiModelsError()), /can't use any of the models/);
+    // Every Groq model used up: OpenRouter's free models take over.
+    for (const m of engine.GROQ_MODELS) limitedModels.add(m);
+    usedModels.length = 0;
+    const answer = await engine.groq.chat.completions.create({ model: 'openai/gpt-oss-120b', messages: [{ role: 'user', content: 'You handle replies <prospect_reply>call me</prospect_reply>' }] } as any);
+    assert.ok(answer.choices[0].message.content);
+    assert.deepEqual(usedModels, ['openrouter/free']);
+    assert.notEqual(await engine.aiKeyStatus(), 'invalid');
     limitedModels.clear();
     refusedModels.clear();
     (require('../services/aiEngine') as typeof import('../services/aiEngine')).resetAiLimits();
