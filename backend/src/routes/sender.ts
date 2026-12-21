@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { requireAuth, AuthenticatedRequest } from '../middleware/auth';
-import { getSenderChoice, listSenderAddresses, setSenderChoice, SenderNotReadyError, senderUsage } from '../services/senderIdentity';
+import { campaignSenders, getSenderChoice, listSenderAddresses, setSenderChoice, SenderNotReadyError, senderUsage } from '../services/senderIdentity';
 import { logger } from '../utils/logger';
 
 const router = Router();
@@ -17,6 +17,15 @@ function explain(err: any): string {
 }
 
 /** The addresses this Gmail can send as, and the current choice. */
+// Which address each campaign's emails went out from. '' is the Gmail itself.
+router.get('/campaigns', requireAuth as any, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    res.json({ campaigns: await campaignSenders(req.user!.id) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/', requireAuth as any, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.user!.id;
   const choice = await getSenderChoice(userId);

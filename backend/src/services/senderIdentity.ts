@@ -1,6 +1,6 @@
 import { google } from 'googleapis';
 import { getAuthenticatedClient } from './googleAuth';
-import { loadUserSettings, saveUserSettings } from './userSettingsStore';
+import { loadUserSettings, saveUserSettings, updateUserSettings } from './userSettingsStore';
 import { supabase } from './supabase';
 import { logger } from '../utils/logger';
 
@@ -165,6 +165,28 @@ export async function recordSenderUse(userId: string, fromEmail: string): Promis
   } catch (err: any) {
     logger.warn(`[Sender] Could not count the send: ${err?.message || err}`);
   }
+}
+
+/**
+ * Which address each campaign's emails went out from, kept in the user's
+ * settings: campaign → address ('' = the Gmail itself) → count and last send.
+ */
+export function recordCampaignSender(userId: string, campaignId: string | undefined, fromEmail: string): Promise<void> {
+  if (!campaignId) return Promise.resolve();
+  const email = norm(fromEmail);
+  return updateUserSettings(userId, (current) => {
+    const all = { ...(current.campaignSenders || {}) } as Record<string, Record<string, { sent: number; lastSentAt: string }>>;
+    const campaign = { ...(all[campaignId] || {}) };
+    campaign[email] = { sent: (campaign[email]?.sent || 0) + 1, lastSentAt: new Date().toISOString() };
+    all[campaignId] = campaign;
+    return { campaignSenders: all };
+  }).catch((err: any) => {
+    logger.warn(`[Sender] Could not note the campaign's address: ${err?.message || err}`);
+  });
+}
+
+export async function campaignSenders(userId: string): Promise<Record<string, Record<string, { sent: number; lastSentAt: string }>>> {
+  return ((await loadUserSettings(userId))?.campaignSenders || {}) as any;
 }
 
 /** Emails sent from each address since counting began, plus warm-up emails. */

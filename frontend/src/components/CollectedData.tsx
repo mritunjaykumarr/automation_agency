@@ -150,6 +150,26 @@ export function CollectedData() {
     >
   >({});
 
+  // Which address emails go out from: the current choice, and per campaign what was really used.
+  const [sender, setSender] = useState<{ current: string; ok: boolean; names: Record<string, string> } | null>(null);
+  const [campaignFrom, setCampaignFrom] = useState<Record<string, Record<string, { sent: number }>>>({});
+  const fetchSenders = async () => {
+    try {
+      const [info, per] = await Promise.all([
+        api<{ addresses: Array<{ email: string; name?: string }>; primary: string; current: string; currentOk: boolean }>('/api/sender', session?.access_token),
+        api<{ campaigns: Record<string, Record<string, { sent: number }>> }>('/api/sender/campaigns', session?.access_token),
+      ]);
+      const names: Record<string, string> = { '': info.primary };
+      for (const a of info.addresses) names[a.email.toLowerCase()] = a.name ? `${a.name} <${a.email}>` : a.email;
+      if (info.primary) names[''] = names[info.primary.toLowerCase()] || info.primary;
+      setSender({ current: (info.current || info.primary || '').toLowerCase(), ok: info.currentOk !== false, names });
+      setCampaignFrom(per.campaigns || {});
+    } catch {
+      // The card simply leaves the line out.
+    }
+  };
+  const senderLabel = (email: string) => sender?.names[email.toLowerCase()] || email || sender?.names[''] || 'your Gmail';
+
   const fetchCampaigns = async () => {
     try {
       const data = await api<Campaign[]>('/api/campaigns', session?.access_token);
@@ -195,6 +215,7 @@ export function CollectedData() {
     if (session) {
       fetchCampaigns();
       fetchSendingSettings();
+      fetchSenders();
     }
   }, [session]);
 
@@ -206,6 +227,7 @@ export function CollectedData() {
     const refresh = () => {
       fetchCampaigns();
       fetchSendingSettings();
+      fetchSenders();
     };
     const onProgress = (update: Progress) => {
       // The server sends both "running" and "Running".
@@ -684,7 +706,7 @@ export function CollectedData() {
           return (
             <div
               key={c.id}
-              className={`relative p-6 bg-[#0a0a0c] border rounded-2xl flex flex-col gap-5 overflow-hidden group shadow-xl transition-all ${
+              className={`relative p-6 bg-[#fff] border rounded-2xl flex flex-col gap-5 overflow-hidden group shadow-xl transition-all ${
                 isBlockedLimit
                   ? 'border-amber-500/40 bg-amber-950/5'
                   : isRunning
@@ -695,7 +717,7 @@ export function CollectedData() {
               {/* Header: Name, Mode Tag, and Overall Status */}
               <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
                 <div className="flex gap-4">
-                  <div className="mt-1 p-2.5 bg-violet-500/10 border border-violet-500/20 rounded-xl text-violet-400">
+                  <div className="mt-1 self-start p-2.5 bg-violet-500/10 border border-violet-500/20 rounded-xl text-violet-400">
                     <BarChart className="h-6 w-6" />
                   </div>
                   <div>
@@ -722,6 +744,29 @@ export function CollectedData() {
                         {new Date(c.created_at).toLocaleDateString()}
                       </span>
                     </div>
+                    {sender && (() => {
+                      const used = Object.entries(campaignFrom[c.id] || {})
+                        .map(([email, v]) => ({ email: email || '', sent: v.sent }))
+                        .filter((u) => u.sent > 0)
+                        .sort((a, b) => b.sent - a.sent);
+                      return (
+                        <div className="mt-2 space-y-0.5 text-[13px] text-zinc-400">
+                          <p className="flex flex-wrap items-center gap-1.5">
+                            <Mail className="h-3.5 w-3.5 text-zinc-400" />
+                            New emails go from <strong className="font-semibold text-zinc-200">{senderLabel(sender.current)}</strong>
+                            {!sender.ok && <span className="font-semibold text-red-300">(not usable: fix it in Settings)</span>}
+                            <span className="text-zinc-500">· change it in Settings</span>
+                          </p>
+                          {used.length > 0 && (
+                            <p className="pl-5">
+                              Sent so far from: {used.map((u, i) => (
+                                <span key={u.email}>{i > 0 && ', '}{senderLabel(u.email)} ({u.sent})</span>
+                              ))}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

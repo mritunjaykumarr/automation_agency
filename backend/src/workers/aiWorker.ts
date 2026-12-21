@@ -1,4 +1,4 @@
-import { explainAiError } from '../services/aiEngine';
+import { AiLimitError, aiLimitMessage, explainAiError } from '../services/aiEngine';
 import { chromium, Browser, BrowserContext } from 'playwright';
 import {
   researchLead,
@@ -47,6 +47,21 @@ export function stopAIStage(campaignId: string, pauseOnly = false) {
   }
 }
 
+/**
+ * A campaign that stopped because the AI limit was used up carries on by
+ * itself once the limit resets (while the server keeps running).
+ */
+const resumeTimers = new Map<string, NodeJS.Timeout>();
+function resumeAfterLimit(key: string, resetAt: number, run: () => void) {
+  clearTimeout(resumeTimers.get(key));
+  const timer = setTimeout(() => {
+    resumeTimers.delete(key);
+    run();
+  }, Math.max(60_000, resetAt - Date.now() + 60_000));
+  timer.unref?.();
+  resumeTimers.set(key, timer);
+}
+
 export class AIWorker {
   private static isRunning = false;
 
@@ -74,6 +89,7 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
   let totalLeads = 0;
   let completedCount = 0;
   let failedCount = 0;
+  let limit: AiLimitError | null = null;
 
   try {
     const allLeads = (await getSheetLeads(userId, campaignId)).filter((l) => !selection || selection.rows.has(l.sheet_row_index));
@@ -195,6 +211,12 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
 
         completedCount++;
       } catch (leadError: unknown) {
+        if (leadError instanceof AiLimitError) {
+          // Not this lead's fault: it goes back to waiting and the step stops here.
+          limit = leadError;
+          await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [{ range: 'K', values: [['Pending']] }]).catch(() => undefined);
+          break;
+        }
         failedCount++;
         const message = getErrorMessage(leadError);
         logger.error(`[AIWorker] AI Analysis failed for lead row ${lead.sheet_row_index}: ${message}`);
@@ -220,6 +242,13 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
         completedCount,
         failedCount
       );
+    }
+
+    if (limit) {
+      const reason = aiLimitMessage(limit.resetAt);
+      pipelineOrchestrator.updateStageState(userId, campaignId, 'AI Analysis', 'paused', totalLeads, completedCount, failedCount, 0, selection ? reason : `${reason} This campaign carries on by itself then.`);
+      if (!selection) resumeAfterLimit(`${campaignId}-analysis`, limit.resetAt, () => void runAIAnalysisForCampaign(campaignId, userId));
+      return;
     }
 
     if (!control.isStopped && !control.isPaused && completedCount === 0 && failedCount > 0) {
@@ -307,6 +336,7 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
 
     const totalValid = allLeads.filter((l) => l.email && l.email !== 'N/A').length;
     let completedCount = totalValid - pendingLeads.length;
+    let limit: AiLimitError | null = null;
 
     logger.info(`[AIWorker] Starting Email Generation for ${pendingLeads.length} leads in campaign ${campaignId}`);
     io.to(userId).emit('campaign:progress', {
@@ -385,14 +415,27 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
           completed: completedCount,
         });
       } catch (err: any) {
-        logger.error(`[AIWorker] Email Generation failed for lead row ${lead.sheet_row_index}: ${err.message}`);
+        if (err instanceof AiLimitError) {
+          limit = err;
+          await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [{ range: 'L', values: [['Pending']] }]).catch(() => undefined);
+          break;
+        }
+        const message = getErrorMessage(err);
+        logger.error(`[AIWorker] Email Generation failed for lead row ${lead.sheet_row_index}: ${message}`);
         await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [
           { range: 'L', values: [['Failed']] },
-          { range: 'AH', values: [[`Generation Error: ${err.message}`]] },
+          { range: 'AH', values: [[`Writing failed: ${message}`]] },
         ]);
       } finally {
         selection?.onLead?.();
       }
+    }
+
+    if (limit) {
+      const reason = aiLimitMessage(limit.resetAt);
+      pipelineOrchestrator.updateStageState(userId, campaignId, 'Email Generation', 'paused', totalValid, completedCount, 0, 0, selection ? reason : `${reason} This campaign carries on by itself then.`);
+      if (!selection) resumeAfterLimit(`${campaignId}-generation`, limit.resetAt, () => void runEmailGenerationForCampaign(campaignId, userId));
+      return;
     }
 
     if (!control.isStopped && !control.isPaused) {

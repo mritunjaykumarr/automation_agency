@@ -41,12 +41,24 @@ if (process.env.NODE_ENV !== 'test') {
 
 const isProduction = process.env.NODE_ENV === 'production';
 
+// "https://site.com/" and "HTTPS://Site.com" are the same origin as "https://site.com".
+const normalizeOrigin = (o: string) => o.trim().replace(/\/+$/, '').toLowerCase();
+const refusedOrigins = new Set<string>();
+
 const isOriginAllowed = (origin?: string): boolean => {
   if (!origin) return true;
+  const allowed = checkOrigin(normalizeOrigin(origin));
+  if (!allowed && !refusedOrigins.has(origin)) {
+    refusedOrigins.add(origin);
+    logger.warn(`[CORS] Refused requests from ${origin}. Add it to FRONTEND_URL (comma-separated) if this is your dashboard.`);
+  }
+  return allowed;
+};
 
+const checkOrigin = (origin: string): boolean => {
   // Always allow configured origins
   if (process.env.FRONTEND_URL) {
-    const configuredOrigins = process.env.FRONTEND_URL.split(',').map((o) => o.trim());
+    const configuredOrigins = process.env.FRONTEND_URL.split(',').map(normalizeOrigin).filter(Boolean);
     if (configuredOrigins.includes(origin)) return true;
   }
 

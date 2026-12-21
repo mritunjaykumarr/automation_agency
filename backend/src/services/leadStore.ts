@@ -278,7 +278,10 @@ export async function removeLeads(userId: string, ids: string[]) {
   }
 }
 
-/** Copies the status from sheet rows to leads that were stored before status was kept. */
+/** An ilike pattern that matches this text exactly, ignoring case. */
+export const exactLike = (text: string) => text.trim().replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/** Copies the status from sheet rows to the leads shown in My leads. */
 export async function syncStatuses(userId: string, rows: any[]) {
   const started = rows.filter((r) => r.email?.includes('@') && ['Completed', 'Failed'].includes(r.ai_analysis_status));
   for (let i = 0; i < started.length; i += 10) {
@@ -290,6 +293,6 @@ export async function syncStatuses(userId: string, rows: any[]) {
         reply_status: r.reply_status,
         meeting_status: r.meeting_status,
         error_message: r.error_message || null,
-      }).eq('user_id', userId).eq('email', r.email.toLowerCase().trim())));
+      }).eq('user_id', userId).ilike('email', exactLike(r.email))));
   }
 }
