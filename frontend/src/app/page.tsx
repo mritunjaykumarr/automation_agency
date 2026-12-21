@@ -14,6 +14,7 @@ import { CollectedData } from '../components/CollectedData';
 import { CountryFlag } from '../components/CountryFlag';
 import { TestModeTab } from '../components/TestModeTab';
 import { LandingPage } from '../components/LandingPage';
+import { InstallAppButton } from '../components/AppInstall';
 import { NoAccess } from '../components/NoAccess';
 import { SenderPrompt } from '../components/SenderSettings';
 import { WarmupTab } from '../components/WarmupTab';
@@ -586,9 +587,12 @@ export default function Home() {
           <div className="border-t border-[#DDE0E6] px-5 py-4">
             <div className="truncate text-[13px] font-semibold" title={user?.email}>{username}</div>
             <div className="truncate text-[12px] text-[#5E6573]">{user?.email}</div>
-            <button type="button" onClick={logout} className="mt-2 inline-flex items-center gap-1.5 text-[13px] text-[#5E6573] hover:text-[#1B1F27]">
-              <LogOut className="h-3.5 w-3.5" /> Sign out
-            </button>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+              <button type="button" onClick={logout} className="inline-flex items-center gap-1.5 text-[13px] text-[#5E6573] hover:text-[#1B1F27]">
+                <LogOut className="h-3.5 w-3.5" /> Sign out
+              </button>
+              <InstallAppButton />
+            </div>
           </div>
         </aside>
 
@@ -596,7 +600,10 @@ export default function Home() {
           {/* Small screens: the same pages as a scrolling row */}
           <div className="flex items-center justify-between border-b border-[#DDE0E6] bg-[#fff] px-4 py-3 md:hidden">
             <span className="text-[15px] font-semibold">The Dev Scales</span>
-            <button type="button" onClick={logout} className="inline-flex items-center gap-1.5 text-[13px] text-[#5E6573]"><LogOut className="h-3.5 w-3.5" /> Sign out</button>
+            <span className="flex items-center gap-4">
+              <InstallAppButton />
+              <button type="button" onClick={logout} className="inline-flex items-center gap-1.5 text-[13px] text-[#5E6573]"><LogOut className="h-3.5 w-3.5" /> Sign out</button>
+            </span>
           </div>
           <nav className="flex gap-1 overflow-x-auto border-b border-[#DDE0E6] bg-[#fff] px-3 py-2 md:hidden" aria-label="Main">
             {[...NAV_MAIN, ...NAV_MORE].map((item) => (
