@@ -548,6 +548,9 @@ async function main() {
     assert.equal((await api(`/api/campaigns/${campaign}/leads/${row}/skip`, { method: 'POST' })).status, 200);
     assert.equal((await rowOf('office@city-plumb.example')).email_generation_status, 'Skipped');
     assert.equal((await getCampaignSheets('u1')).find((c) => c.id === campaign).needs_review, 0);
+    const summary = (await getCampaignSheets('u1')).find((c) => c.id === campaign);
+    assert.deepEqual([summary.ai_todo, summary.write_todo, summary.ai_status, summary.email_generation_status], [0, 0, 'Completed', 'Completed'], 'finished steps show as done');
+    assert.ok(summary.send_todo >= 0);
     const approved = await api(`/api/campaigns/${campaign}/leads/${row}/approve`, { method: 'POST', body: JSON.stringify({ subject: 'Edited', body: '<p>My text</p>' }) });
     assert.equal(approved.status, 200);
 
