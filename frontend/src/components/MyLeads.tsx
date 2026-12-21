@@ -41,6 +41,7 @@ function leadStatus(lead: Lead): { label: string; style: string } {
   if (lead.email_status === 'Check Manually') return { label: 'Check Gmail', style: amber };
   if (lead.email_generation_status === 'Ready') return { label: 'Ready to send', style: violet };
   if (lead.email_generation_status === 'Manual Review') return { label: 'Needs review', style: amber };
+  if (lead.email_generation_status === 'Skipped') return { label: 'Skipped', style: grey };
   if (lead.email_generation_status === 'Generating') return { label: 'Writing', style: violet };
   if (lead.ai_analysis_status === 'Analyzing') return { label: 'Analysing', style: violet };
   if (lead.email_generation_status === 'Failed' || lead.ai_analysis_status === 'Failed') return { label: 'Failed, try again', style: red };

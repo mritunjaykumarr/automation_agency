@@ -527,6 +527,16 @@ async function main() {
 
   await step('a reviewed email can be approved, and is then sent', async () => {
     const row = (await rowOf('office@city-plumb.example')).sheet_row_index;
+    // An email the AI held back can be written on request; it stays in review.
+    assert.equal((await api(`/api/campaigns/${campaign}/leads/${row}/write`, { method: 'POST', body: JSON.stringify({ service: 'nope' }) })).status, 400);
+    const written: any = await (await api(`/api/campaigns/${campaign}/leads/${row}/write`, { method: 'POST', body: JSON.stringify({ service: 'seo' }) })).json();
+    assert.ok(written.subject && written.body.includes('<p'), JSON.stringify(written).slice(0, 200));
+    assert.match(written.note, /Written on request \(SEO\)/);
+    assert.equal((await rowOf('office@city-plumb.example')).email_generation_status, 'Manual Review', 'written, not approved');
+    // Skipping takes it out of review and it is never sent.
+    assert.equal((await api(`/api/campaigns/${campaign}/leads/${row}/skip`, { method: 'POST' })).status, 200);
+    assert.equal((await rowOf('office@city-plumb.example')).email_generation_status, 'Skipped');
+    assert.equal((await getCampaignSheets('u1')).find((c) => c.id === campaign).needs_review, 0);
     const approved = await api(`/api/campaigns/${campaign}/leads/${row}/approve`, { method: 'POST', body: JSON.stringify({ subject: 'Edited', body: '<p>My text</p>' }) });
     assert.equal(approved.status, 200);
 

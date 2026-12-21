@@ -55,7 +55,7 @@ const CONTACTED = ['Sent', 'Sending', 'Bounced', 'Check Manually'];
 function progressOf(row: any): number {
   if (CONTACTED.includes(row.email_status) || row.reply_status === 'Reply Received') return 5;
   if (row.email_generation_status === 'Ready') return 4;
-  if (row.email_generation_status === 'Manual Review') return 3;
+  if (['Manual Review', 'Skipped'].includes(row.email_generation_status)) return 3;
   return row.ai_analysis_status === 'Completed' ? 2 : 1;
 }
 
