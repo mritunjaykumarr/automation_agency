@@ -1,4 +1,4 @@
-import { AiLimitError, aiLimitMessage, explainAiError } from '../services/aiEngine';
+import { AiLimitError, AiModelsError, aiLimitMessage, explainAiError } from '../services/aiEngine';
 import { chromium, Browser, BrowserContext } from 'playwright';
 import {
   researchLead,
@@ -211,6 +211,8 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
 
         completedCount++;
       } catch (leadError: unknown) {
+        // No model can be used at all: stop the step with the reason, the lead is tried again next time.
+        if (leadError instanceof AiModelsError) throw leadError;
         if (leadError instanceof AiLimitError) {
           // Not this lead's fault: it goes back to waiting and the step stops here.
           limit = leadError;
@@ -415,6 +417,7 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
           completed: completedCount,
         });
       } catch (err: any) {
+        if (err instanceof AiModelsError) throw err;
         if (err instanceof AiLimitError) {
           limit = err;
           await updateSheetRowColumns(userId, campaignId, lead.sheet_row_index, [{ range: 'L', values: [['Pending']] }]).catch(() => undefined);
@@ -452,8 +455,9 @@ export async function runEmailGenerationForCampaign(campaignId: string, userId: 
       if (!selection) await pipelineOrchestrator.onEmailGenerationCompleted(userId, campaignId);
     }
   } catch (err: any) {
-    logger.error(`[AIWorker] Error during Email Generation for campaign ${campaignId}: ${err.message}`);
-    pipelineOrchestrator.updateStageState(userId, campaignId, 'Email Generation', 'failed', 0, 0, 1, 0, err.message);
+    const message = getErrorMessage(err);
+    logger.error(`[AIWorker] Error during Email Generation for campaign ${campaignId}: ${message}`);
+    pipelineOrchestrator.updateStageState(userId, campaignId, 'Email Generation', 'failed', 0, 0, 1, 0, message);
   } finally {
     activeJobs.delete(controlKey);
   }

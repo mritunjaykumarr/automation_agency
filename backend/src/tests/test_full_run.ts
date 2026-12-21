@@ -223,6 +223,8 @@ const mail = (id: string, from: string, subject: string, text: string) => ({
 let groqDown = false;
 /** Models that answer "daily limit reached"; '*' = all of them. */
 const limitedModels = new Set<string>();
+/** Models this fake account may not use. */
+const refusedModels = new Set<string>();
 const usedModels: string[] = [];
 let drafts = 0;
 const GOOD_EMAIL = [
@@ -235,6 +237,9 @@ function groqApi(init: RequestInit): Response {
   const model: string = JSON.parse(String(init.body)).model;
   if (limitedModels.has(model) || limitedModels.has('*')) {
     return json({ error: { message: `Rate limit reached for model \`${model}\` on tokens per day (TPD): Limit 200000, Used 199500. Please try again in 1h12m30.5s.`, type: 'tokens', code: 'rate_limit_exceeded' } }, 429);
+  }
+  if (refusedModels.has(model)) {
+    return json({ error: { message: `The model \`${model}\` does not exist or you do not have access to it.`, type: 'invalid_request_error', code: 'model_not_found' } }, 404);
   }
   usedModels.push(model);
   const prompt: string = JSON.parse(String(init.body)).messages[0].content;
@@ -438,11 +443,17 @@ async function main() {
     resetAiLimits();
   });
   await step('analysis and writing work on retry, on the next model when one is used up', async () => {
+    // The main model's limit is used up and the account may not use the first backup: the next one is used.
     limitedModels.add('openai/gpt-oss-120b');
+    refusedModels.add('llama-3.3-70b-versatile');
     usedModels.length = 0;
     await runAIAnalysisForCampaign(campaign, 'u1');
-    assert.ok(usedModels.length > 0 && usedModels.every((m) => m === 'llama-3.3-70b-versatile'), usedModels.join());
+    assert.ok(usedModels.length > 0 && usedModels.every((m) => m === 'openai/gpt-oss-20b'), usedModels.join());
+    const engine = require('../services/aiEngine') as typeof import('../services/aiEngine');
+    assert.match(engine.aiModelStatus().find((m) => m.model === 'llama-3.3-70b-versatile')!.refused!, /do not have access/);
+    assert.match(engine.explainAiError(new engine.AiModelsError()), /can't use any of the AI models/);
     limitedModels.clear();
+    refusedModels.clear();
     (require('../services/aiEngine') as typeof import('../services/aiEngine')).resetAiLimits();
     await runEmailGenerationForCampaign(campaign, 'u1');
     assert.equal((await rowOf('info@bright-dental.example')).email_generation_status, 'Ready');
