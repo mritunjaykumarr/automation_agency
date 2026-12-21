@@ -46,7 +46,8 @@ const CONTACTED = ['Sent', 'Sending', 'Bounced', 'Check Manually', 'Failed'];
 
 /** How many picked leads still need each step. Null when the statuses are not known. */
 function workLeft(picks: PickedLead[] | null | undefined): Record<Step, number> | null {
-  if (!picks) return null;
+  // Nothing picked: no step is done or due yet.
+  if (!picks || picks.length === 0) return null;
   const open = picks.filter((l) => l.email && !CONTACTED.includes(l.email_status || ''));
   return {
     analyze: open.filter((l) => l.ai_analysis_status !== 'Completed').length,
