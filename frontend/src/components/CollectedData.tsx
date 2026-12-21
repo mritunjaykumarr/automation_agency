@@ -48,6 +48,12 @@ export interface Campaign {
   invalid_emails: number;
   duplicate_emails: number;
   ai_pending: number;
+  /** Leads each step still has to do (and how many of those failed before). Missing on older servers. */
+  ai_todo?: number;
+  ai_failed?: number;
+  write_todo?: number;
+  write_failed?: number;
+  send_todo?: number;
   ai_completed: number;
   emails_generated: number;
   emails_sent: number;
@@ -1017,52 +1023,69 @@ export function CollectedData() {
               {/* Dedicated Manual Action Toolbar (Section 17 in PRD) */}
               <div className="flex flex-wrap gap-2 pt-2 border-t border-zinc-800/60">
                 <span className="text-[10px] text-zinc-500 font-mono self-center mr-2 uppercase font-semibold">
-                  Manual Controls:
+                  Steps:
                 </span>
-                <button
-                  onClick={() =>
-                    openConfirmModal(
-                      c,
-                      'analyze',
-                      'Run AI Analysis?',
-                      `This will analyze the pending leads in Google Sheet "${c.name}". Only uncompleted rows will be processed.`,
-                      'Run AI Analysis'
-                    )
-                  }
-                  className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-violet-500/30 text-zinc-300 text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-violet-400" /> Run AI Analysis
-                </button>
-
-                <button
-                  onClick={() =>
-                    openConfirmModal(
-                      c,
-                      'generate-emails',
-                      'Generate Emails?',
-                      `This will write personalized emails for leads with completed AI analysis. Only pending rows will be generated.`,
-                      'Generate Emails'
-                    )
-                  }
-                  className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-blue-500/30 text-zinc-300 text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Mail className="h-3.5 w-3.5 text-blue-400" /> Generate Emails
-                </button>
-
-                <button
-                  onClick={() =>
-                    openConfirmModal(
-                      c,
-                      'run-campaign',
-                      'Run Email Campaign?',
-                      `This will send personalized cold emails through your authenticated Gmail account with ${sendingSettings.sendDelaySeconds}s delay and maximum ${sendingSettings.dailyLimit} emails/day limit.`,
-                      'Send Campaign'
-                    )
-                  }
-                  className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-emerald-500/30 text-zinc-300 text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Send className="h-3.5 w-3.5 text-emerald-400" /> Send Campaign
-                </button>
+                {(() => {
+                  // The three steps in order. A finished step is ticked and locked; the next one is highlighted.
+                  const live = progressData[c.id];
+                  const busyStage = live && ['Running', 'Scheduled'].includes(live.status) ? live.stage : null;
+                  const limitReached = c.status === 'Limit Reached';
+                  const steps = [
+                    {
+                      action: 'analyze', stage: 'AI Analysis', label: '1. AI analysis', icon: Sparkles, todo: c.ai_todo, failed: c.ai_failed,
+                      confirm: ['Run AI analysis?', `The AI reads the website of each lead that is not analysed yet in "${c.name}".`, 'Run AI analysis'],
+                    },
+                    {
+                      action: 'generate-emails', stage: 'Email Generation', label: '2. Write emails', icon: Mail, todo: c.write_todo, failed: c.write_failed,
+                      confirm: ['Write emails?', 'The AI writes an email for each lead that does not have one yet. Nothing is sent.', 'Write emails'],
+                    },
+                    {
+                      action: 'run-campaign', stage: 'Email Campaign', label: '3. Send emails', icon: Send, todo: c.send_todo, failed: 0,
+                      confirm: ['Send emails?', `Approved emails are sent from your Gmail, each in its lead's morning, one every ${sendingSettings.sendDelaySeconds} seconds, at most ${sendingSettings.dailyLimit} a day.`, 'Send emails'],
+                    },
+                  ] as const;
+                  const next = steps.find((s) => s.todo === undefined || s.todo > 0)?.action;
+                  return steps.map((step) => {
+                    const Icon = step.icon;
+                    const running = busyStage === step.stage;
+                    const done = step.todo === 0;
+                    const sendBlocked = step.action === 'run-campaign' && limitReached && !done;
+                    // Nothing to send yet because emails are still being written or reviewed.
+                    const nothingYet =
+                      step.action === 'run-campaign' && done && (c.emails_sent === 0 || (c.write_todo || 0) > 0 || (c.ai_todo || 0) > 0 || (c.needs_review || 0) > 0);
+                    let note: string;
+                    if (running) note = live?.status === 'Scheduled' ? 'waiting for send time' : 'running…';
+                    else if (nothingYet) note = (c.needs_review || 0) > 0 ? `${c.needs_review} to review first` : 'nothing ready yet';
+                    else if (done) note = 'done';
+                    else if (sendBlocked) note = 'daily limit reached';
+                    else if (step.todo === undefined) note = '';
+                    else if (step.failed && step.failed === step.todo) note = `${step.todo} to retry`;
+                    else note = `${step.todo} left${step.failed ? `, ${step.failed} to retry` : ''}`;
+                    const locked = running || done || sendBlocked;
+                    const style = done && !nothingYet
+                      ? 'border-emerald-500/40 text-emerald-300'
+                      : locked
+                      ? 'border-zinc-800 text-zinc-500'
+                      : step.action === next
+                      ? 'bg-violet-600 border-violet-600 text-white hover:bg-violet-500'
+                      : 'border-zinc-700 text-zinc-200 hover:border-violet-500';
+                    return (
+                      <button
+                        key={step.action}
+                        type="button"
+                        disabled={locked}
+                        aria-label={`${step.label}${note ? `: ${note}` : ''}`}
+                        title={done && !nothingYet ? 'Finished for every lead in this campaign' : undefined}
+                        onClick={() => openConfirmModal(c, step.action, step.confirm[0], step.confirm[1], step.confirm[2])}
+                        className={`px-3 py-1.5 border text-xs font-semibold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed ${style}`}
+                      >
+                        {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : done && !nothingYet ? <Check className="h-3.5 w-3.5" /> : <Icon className="h-3.5 w-3.5" />}
+                        {step.label}
+                        {note && <span className="font-normal opacity-80">({note})</span>}
+                      </button>
+                    );
+                  });
+                })()}
 
                 <button
                   onClick={() => executeStage(c.id, 'check-replies')}

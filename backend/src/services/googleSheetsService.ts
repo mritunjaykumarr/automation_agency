@@ -354,13 +354,23 @@ async function loadCampaignSheets(userId: string): Promise<any[]> {
       const meetingsScheduled = count((l) => l.meeting_status === 'Calendly Booked');
       const meetingsRequested = count((l) => l.meeting_status === 'Meeting Requested');
 
+      // Work left for each step, counted the way each step picks its leads.
+      const contacted = (l: any) => ['Sent', 'Sending', 'Bounced', 'Check Manually'].includes(l.email_status);
+      const aiOpen = (l: any) => hasEmail(l) && ['', 'Pending', 'Failed', 'Analyzing'].includes(l.ai_analysis_status || '');
+      const writeOpen = (l: any) => hasEmail(l) && !contacted(l) && ['', 'Pending', 'Generating', 'Failed'].includes(l.email_generation_status || '');
+      const aiTodo = count(aiOpen);
+      const aiFailed = count((l) => aiOpen(l) && l.ai_analysis_status === 'Failed');
+      const writeTodo = count(writeOpen);
+      const writeFailed = count((l) => writeOpen(l) && l.email_generation_status === 'Failed');
+
       // Compute individual stage statuses. Leads held for review count as
       // written, otherwise a campaign could never move past "Generate Emails".
       const written = emailsGenerated + needsReview;
       const scrapingStatus = totalLeads > 0 ? 'Completed' : 'Pending';
-      const aiStatus = aiCompleted >= totalLeads && totalLeads > 0 ? 'Completed' : aiCompleted > 0 && validEmails > 0 ? 'In Progress' : 'Pending';
-      const emailGenStatus = written >= validEmails && validEmails > 0 ? 'Completed' : written > 0 ? 'In Progress' : 'Pending';
-      const emailCampStatus = sendLimitReached ? 'Blocked' : emailsSent > 0 && emailsToSend === 0 ? 'Completed' : emailsSent > 0 ? 'In Progress' : 'Pending';
+      // A step is done when it has nothing left to do (leads without an email need no AI).
+      const aiStatus = totalLeads > 0 && aiTodo === 0 ? 'Completed' : aiCompleted > 0 ? 'In Progress' : 'Pending';
+      const emailGenStatus = validEmails > 0 && writeTodo === 0 ? 'Completed' : written > 0 ? 'In Progress' : 'Pending';
+      const emailCampStatus = sendLimitReached ? 'Blocked' : emailsToSend === 0 && emailsSent > 0 ? 'Completed' : emailsSent > 0 ? 'In Progress' : 'Pending';
 
       // Dynamic next pending stage determination
       let nextStage = 'AI Analysis';
@@ -401,6 +411,11 @@ async function loadCampaignSheets(userId: string): Promise<any[]> {
         invalid_emails: 0,
         duplicate_emails: 0,
         ai_pending: Math.max(0, totalLeads - aiCompleted),
+        ai_todo: aiTodo,
+        ai_failed: aiFailed,
+        write_todo: writeTodo,
+        write_failed: writeFailed,
+        send_todo: emailsToSend,
         needs_review: needsReview,
         ai_completed: aiCompleted,
         emails_generated: emailsGenerated,
