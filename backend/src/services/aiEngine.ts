@@ -29,6 +29,7 @@ const exhausted = new Map<string, number>();
 /** Forgets used-up limits (tests). */
 export function resetAiLimits() {
   exhausted.clear();
+  refused.clear();
 }
 
 /** Thrown when every model has used up its limit. Steps stop instead of failing lead after lead. */
@@ -36,6 +37,14 @@ export class AiLimitError extends Error {
   status = 429;
   constructor(public resetAt: number) {
     super(`AI_LIMIT_REACHED until ${new Date(resetAt).toISOString()}`);
+  }
+}
+
+/** Thrown when the Groq account may not use any of the models. */
+export class AiModelsError extends Error {
+  status = 403;
+  constructor() {
+    super('AI_MODELS_REFUSED');
   }
 }
 
@@ -48,6 +57,26 @@ export function retryAfterMs(text: string): number | null {
   return Math.ceil(ms);
 }
 
+/** The account may not use this model (switched off for the organisation, not on its plan, or retired). */
+function isModelAccessError(err: any): boolean {
+  const status = Number(err?.status) || 0;
+  const text = String(err?.message || '');
+  return (status === 404 || status === 403 || status === 400) && /model|not have access|permission|decommission|blocked/i.test(text) && !/invalid.api.key/i.test(text);
+}
+
+/** Models this account may not use, with the reason Groq gave. Skipped for 6 hours. */
+const refused = new Map<string, { until: number; reason: string }>();
+
+/** Models that can be used right now, for the setup check and messages. */
+export function aiModelStatus() {
+  const now = Date.now();
+  return GROQ_MODELS.map((model) => ({
+    model,
+    refused: (refused.get(model)?.until || 0) > now ? refused.get(model)!.reason : null,
+    limitedUntil: (exhausted.get(model) || 0) > now ? exhausted.get(model)! : null,
+  }));
+}
+
 function isLimitError(err: any): boolean {
   return err?.status === 429 || /rate.?limit/i.test(String(err?.message || ''));
 }
@@ -55,7 +84,9 @@ function isLimitError(err: any): boolean {
 /** When the first model is usable again, if all are used up right now. */
 export function aiLimitResetAt(): number | null {
   const now = Date.now();
-  const waits = GROQ_MODELS.map((m) => exhausted.get(m) || 0);
+  const usable = GROQ_MODELS.filter((m) => (refused.get(m)?.until || 0) <= now);
+  if (usable.length === 0) return null;
+  const waits = usable.map((m) => exhausted.get(m) || 0);
   return waits.every((t) => t > now) ? Math.min(...waits) : null;
 }
 
@@ -67,7 +98,7 @@ async function createWithFallback(params: CreateParams): Promise<any> {
   const order = [asked, ...GROQ_MODELS.filter((m) => m !== asked)];
   let lastError: unknown;
   for (const model of order) {
-    if ((exhausted.get(model) || 0) > Date.now()) continue;
+    if ((exhausted.get(model) || 0) > Date.now() || (refused.get(model)?.until || 0) > Date.now()) continue;
     for (let attempt = 1; ; attempt++) {
       try {
         return await client.chat.completions.create({ ...(params as any), model, stream: false });
@@ -87,6 +118,11 @@ async function createWithFallback(params: CreateParams): Promise<any> {
           logger.warn(`[AI] ${model} reached its limit, available again in ${waitText(until)}. Trying the next model.`);
           break;
         }
+        if (isModelAccessError(err)) {
+          refused.set(model, { until: Date.now() + 6 * 3_600_000, reason: String(err?.message || '').slice(0, 200) });
+          logger.warn(`[AI] ${model} can't be used with this Groq account (${String(err?.message).slice(0, 160)}). Trying the next model.`);
+          break;
+        }
         // Groq busy or the connection dropped: try again shortly.
         if ((status >= 500 || !status) && !/invalid|unauthor/i.test(String(err?.message)) && attempt <= 3) {
           await sleep(1000 * 2 ** attempt);
@@ -98,6 +134,7 @@ async function createWithFallback(params: CreateParams): Promise<any> {
   }
   const resetAt = aiLimitResetAt();
   if (resetAt) throw new AiLimitError(resetAt);
+  if (GROQ_MODELS.every((m) => (refused.get(m)?.until || 0) > Date.now())) throw new AiModelsError();
   throw lastError;
 }
 
@@ -126,7 +163,13 @@ export function explainAiError(err: unknown): string {
   if (e?.status === 401 || /invalid_api_key|Invalid API Key/i.test(text)) return AI_KEY_INVALID_MESSAGE;
   if (err instanceof AiLimitError) return aiLimitMessage(err.resetAt);
   if (e?.status === 429 || /rate limit|rate_limit/i.test(text)) return 'The AI service is busy (rate limit reached). Wait a few minutes and try again.';
-  if (e?.status === 404 && /model/i.test(text)) return `The AI model "${GROQ_MODEL}" is not available. Check GROQ_MODEL on the backend server.`;
+  if (err instanceof AiModelsError) {
+    return `Your Groq account can't use any of the AI models (${GROQ_MODELS.join(', ')}). In console.groq.com, open Settings, then Limits or Projects, and allow these models, or set GROQ_MODEL on the backend server to one your account can use.`;
+  }
+  if ((e?.status === 404 || e?.status === 403) && /model/i.test(text)) {
+    const named = /`([^`]+)`/.exec(text)?.[1] || 'the chosen model';
+    return `Your Groq account can't use the AI model "${named}". Allow it in console.groq.com, or set GROQ_MODEL on the backend server to another model.`;
+  }
   return text;
 }
 
