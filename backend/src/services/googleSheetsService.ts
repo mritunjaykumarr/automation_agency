@@ -357,7 +357,8 @@ async function loadCampaignSheets(userId: string): Promise<any[]> {
       // Work left for each step, counted the way each step picks its leads.
       const contacted = (l: any) => ['Sent', 'Sending', 'Bounced', 'Check Manually'].includes(l.email_status);
       const aiOpen = (l: any) => hasEmail(l) && ['', 'Pending', 'Failed', 'Analyzing'].includes(l.ai_analysis_status || '');
-      const writeOpen = (l: any) => hasEmail(l) && !contacted(l) && ['', 'Pending', 'Generating', 'Failed'].includes(l.email_generation_status || '');
+      // Writing counts only analysed leads; the rest are in the analysis count.
+      const writeOpen = (l: any) => hasEmail(l) && !contacted(l) && l.ai_analysis_status === 'Completed' && ['', 'Pending', 'Generating', 'Failed'].includes(l.email_generation_status || '');
       const aiTodo = count(aiOpen);
       const aiFailed = count((l) => aiOpen(l) && l.ai_analysis_status === 'Failed');
       const writeTodo = count(writeOpen);

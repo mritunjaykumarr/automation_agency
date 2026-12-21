@@ -9,7 +9,7 @@ import { timeIn } from './sendWindow';
 import { createLiveCRMSheet, getCampaignSheets, getSheetLeads, isReadyToSend, SheetLeadWriter } from './googleSheetsService';
 import { pipelineOrchestrator } from './pipelineOrchestrator';
 import { displayName, isDepartmentAddress } from './scraperExtraction';
-import { isAIStageActive, runAIAnalysisForCampaign, runEmailGenerationForCampaign, stopAIStage } from '../workers/aiWorker';
+import { isAIStageActive, runAIAnalysisForCampaign, runEmailGenerationForCampaign, stopAIStage, type StageSelection } from '../workers/aiWorker';
 
 /**
  * Runs the outreach steps for the leads a user picked in My Leads.
@@ -190,7 +190,7 @@ async function run(userId: string, selected: any[], action: LeadAction) {
   const doneBefore = writes ? targets.length - toWrite.length : targets.length - toAnalyse.length;
   if (doneBefore) notes.push(`${doneBefore} were ${writes ? 'written' : 'analysed'} before.`);
 
-  const step = async (label: string, work: Target[], job: typeof runAIAnalysisForCampaign) => {
+  const step = async (label: string, work: Target[], job: (campaignId: string, userId: string, selection?: StageSelection) => Promise<unknown>) => {
     if (work.length === 0 || stopRequested.has(userId)) return;
     const campaignsToRun = group(work);
     activeCampaigns.set(userId, [...campaignsToRun.keys()]);

@@ -1,7 +1,7 @@
 import { getSendWindow, setSendWindow } from '../services/sendWindow';
 import { Request, Response } from 'express';
-import { runAIAnalysisForCampaign, runEmailGenerationForCampaign } from '../workers/aiWorker';
-import { getCampaignSheets, getSheetLeads, invalidateSheetCache, updateSheetRowColumns } from '../services/googleSheetsService';
+import { isAIStageActive, needsAnalysis, needsWriting, runAIAnalysisForCampaign, runEmailGenerationForCampaign } from '../workers/aiWorker';
+import { getCampaignSheets, getSheetLeads, invalidateSheetCache, isReadyToSend, updateSheetRowColumns } from '../services/googleSheetsService';
 import { deliveryQueue } from '../services/deliveryQueue';
 import { pipelineOrchestrator, AutomationMode } from '../services/pipelineOrchestrator';
 import { GmailMonitor } from '../workers/gmailMonitor';
@@ -234,6 +234,25 @@ export const skipLead = async (req: Request, res: Response) => {
   }
 };
 
+/** Starts the first step of a campaign that still has work. Returns its name, or null. */
+async function startNeededStep(campaignId: string, userId: string): Promise<string | null> {
+  if (isAIStageActive(campaignId) || deliveryQueue.isCampaignQueued(userId, campaignId)) return null;
+  const leads = await getSheetLeads(userId, campaignId);
+  if (leads.some((l) => needsAnalysis(l, false))) {
+    void runAIAnalysisForCampaign(campaignId, userId);
+    return 'AI analysis';
+  }
+  if (leads.some((l) => needsWriting(l) && l.ai_analysis_status === 'Completed')) {
+    void runEmailGenerationForCampaign(campaignId, userId);
+    return 'writing emails';
+  }
+  if (leads.some(isReadyToSend)) {
+    await deliveryQueue.startCampaignDelivery(campaignId, userId);
+    return 'sending emails';
+  }
+  return null;
+}
+
 export const updateCampaignMode = async (req: Request, res: Response) => {
   const userId = (req as any).user?.id as string;
   const id = (req.params.id || '') as string;
@@ -250,9 +269,30 @@ export const updateCampaignMode = async (req: Request, res: Response) => {
     pipelineOrchestrator.setCampaignMode(id, mode, userId);
   }
 
+  // Turning Auto mode on starts the first step that still has work; the rest follow by themselves.
+  let started: string | null = null;
+  const startFor = (campaignId: string) =>
+    startNeededStep(campaignId, userId).catch((err) => {
+      logger.warn(`[Campaign] Could not start the next step for ${campaignId}: ${err.message}`);
+      return null;
+    });
+  if (mode === 'automatic' && id && id !== 'global') {
+    started = await startFor(id);
+  } else if (mode === 'automatic' && is_global) {
+    // Every campaign that now runs automatically starts its next step.
+    const names: string[] = [];
+    for (const c of await getCampaignSheets(userId).catch(() => [] as any[])) {
+      if (pipelineOrchestrator.getCampaignMode(c.id, userId) !== 'automatic') continue;
+      const step = await startFor(c.id);
+      if (step) names.push(`${c.name}: ${step}`);
+    }
+    started = names.length ? names.join('; ') : null;
+  }
+
   res.json({
-    message: `Automation mode updated to ${mode}`,
+    message: started ? `Auto mode is on. Started: ${started}.` : `Automation mode updated to ${mode}`,
     automation_mode: mode,
+    started,
   });
 };
 
@@ -314,8 +354,13 @@ export const generateEmails = async (req: Request, res: Response) => {
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
-    runEmailGenerationForCampaign(id, userId);
-    res.json({ message: 'Email Generation started for pending leads' });
+    const started = await runEmailGenerationForCampaign(id, userId, undefined, { prepare: true });
+    const message = started && started.waitingForAnalysis
+      ? 'The AI analysis is still running. The emails are written as soon as it finishes.'
+      : started && started.analysingFirst
+      ? `${started.analysingFirst} ${started.analysingFirst === 1 ? 'lead needs' : 'leads need'} AI analysis first. It runs now, and the emails are written right after.`
+      : 'Writing emails for the leads that need one.';
+    res.json({ message, analysingFirst: started ? started.analysingFirst : 0 });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }
