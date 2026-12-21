@@ -208,7 +208,7 @@ export function LeadActions({ ids, picks, count, filter, onClear, onChanged }: P
       {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
 
       {state && (
-        <div role="status" className={`rounded-xl border px-4 py-3 text-sm ${state.status === 'failed' ? 'border-red-900/40 bg-red-950/40 text-red-200' : running ? 'border-violet-500/30 bg-violet-500/10 text-violet-100' : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100'}`}>
+        <div role="status" className={`rounded-xl border px-4 py-3 text-sm ${state.status === 'failed' ? 'border-red-900/40 bg-red-950/40 text-red-200' : running ? 'border-violet-500/30 bg-violet-500/10 text-violet-100' : /failed|limit at Groq|over your limit|Nothing was sent/i.test(state.message) ? 'border-amber-500/40 bg-amber-500/10 text-amber-100' : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100'}`}>
           <div className="flex items-center justify-between gap-3">
             <span className="flex items-center gap-2">
               {running && <Loader2 className="h-4 w-4 shrink-0 animate-spin" />}

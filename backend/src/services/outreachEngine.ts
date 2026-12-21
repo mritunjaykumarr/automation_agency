@@ -1,5 +1,5 @@
 import dotenv from 'dotenv';
-import { groq, GROQ_MODEL as MODEL } from './aiEngine';
+import { AiLimitError, groq, GROQ_MODEL as MODEL } from './aiEngine';
 import { getTenantProfile, type TenantProfile } from '../utils/tenantConfig';
 import { emailProblems, greetingFor, outreachHtml } from './emailTemplate';
 import { logger } from '../utils/logger';
@@ -374,6 +374,8 @@ Respond ONLY with JSON: {"status":"PASS|REGENERATE|MANUAL_REVIEW","reason":"one 
       : 'MANUAL_REVIEW';
     return { status, reason: parsed?.reason || 'QA returned no reason.' };
   } catch (err: any) {
+    // A used-up AI limit is not a reason to send the email to review: the lead is tried again later.
+    if (err instanceof AiLimitError || err?.status === 429) throw err;
     logger.warn(`[Outreach] QA failed for ${research.businessName}: ${err.message}`);
     return { status: 'MANUAL_REVIEW', reason: `QA check errored: ${err.message}` };
   }

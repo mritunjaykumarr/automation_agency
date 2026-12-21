@@ -1,4 +1,4 @@
-import { explainAiError } from './aiEngine';
+import { aiLimitMessage, aiLimitResetAt, explainAiError } from './aiEngine';
 import { io } from '../index';
 import { supabase } from './supabase';
 import { logger } from '../utils/logger';
@@ -225,7 +225,12 @@ async function run(userId: string, selected: any[], action: LeadAction) {
     if (review) summary.push(`${review} need your review.`);
   }
   const failures = result.filter((r) => r.ai_analysis_status === 'Failed' || r.email_generation_status === 'Failed');
-  if (failures.length) summary.push(`${failures.length} failed and can be tried again (${String(failures[0].error_message).slice(0, 140)}).`);
+  if (failures.length) summary.push(`${failures.length} failed and can be tried again (${String(failures[0].error_message).replace(/^(AI Error|Generation Error|Writing failed): /, '').slice(0, 160)}).`);
+  const limitAt = aiLimitResetAt();
+  if (limitAt) {
+    const waiting = result.filter((r) => (writes ? !['Ready', 'Manual Review', 'Failed'].includes(r.email_generation_status) : r.ai_analysis_status !== 'Completed' && r.ai_analysis_status !== 'Failed')).length;
+    summary.push(`${waiting ? `${plural(waiting, 'lead was', 'leads were')} not done yet. ` : ''}${aiLimitMessage(limitAt)}`);
+  }
   const stopped = stopRequested.has(userId);
   if (action === 'all' && !stopped) {
     const sent = await queueSend(userId, open, after, [], true);

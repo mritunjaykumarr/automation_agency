@@ -221,6 +221,9 @@ const mail = (id: string, from: string, subject: string, text: string) => ({
 
 // ---------- AI ---------------------------------------------------------------
 let groqDown = false;
+/** Models that answer "daily limit reached"; '*' = all of them. */
+const limitedModels = new Set<string>();
+const usedModels: string[] = [];
 let drafts = 0;
 const GOOD_EMAIL = [
   'I was looking at your website and saw that you treat patients across London. When I searched for your services on Google, your practice was not easy to find.',
@@ -229,6 +232,11 @@ const GOOD_EMAIL = [
 ];
 function groqApi(init: RequestInit): Response {
   if (groqDown) return json({ error: { message: 'Service unavailable' } }, 400);
+  const model: string = JSON.parse(String(init.body)).model;
+  if (limitedModels.has(model) || limitedModels.has('*')) {
+    return json({ error: { message: `Rate limit reached for model \`${model}\` on tokens per day (TPD): Limit 200000, Used 199500. Please try again in 1h12m30.5s.`, type: 'tokens', code: 'rate_limit_exceeded' } }, 429);
+  }
+  usedModels.push(model);
   const prompt: string = JSON.parse(String(init.body)).messages[0].content;
   let answer: string;
   if (prompt.includes('B2B sales researcher')) {
@@ -413,8 +421,29 @@ async function main() {
     groqDown = false;
     assert.equal((await rowOf('info@bright-dental.example')).ai_analysis_status, 'Failed');
   });
-  await step('analysis and writing work on retry', async () => {
+  await step('a used-up AI limit stops the step cleanly, without failing the leads', async () => {
+    const { groq, resetAiLimits } = require('../services/aiEngine') as typeof import('../services/aiEngine');
+    limitedModels.add('*');
+    await assert.rejects(groq.chat.completions.create({ model: 'openai/gpt-oss-120b', messages: [{ role: 'user', content: 'hi' }] } as any), (err: any) => {
+      assert.equal(err.name === 'AiLimitError' || /AI_LIMIT_REACHED/.test(err.message), true);
+      assert.ok(err.resetAt > Date.now() + 60 * 60_000, 'reset time read from Groq');
+      return true;
+    });
+    const before = (await rowOf('info@bright-dental.example')).ai_analysis_status;
     await runAIAnalysisForCampaign(campaign, 'u1');
+    assert.equal((await rowOf('info@bright-dental.example')).ai_analysis_status, before, 'the lead is left to be tried again, not marked as failed again');
+    const explained = require('../services/aiEngine').explainAiError(new (require('../services/aiEngine').AiLimitError)(Date.now() + 80 * 60_000));
+    assert.match(explained, /free limit at Groq is used up\. It is available again in about 1 hour 20 minutes/);
+    limitedModels.clear();
+    resetAiLimits();
+  });
+  await step('analysis and writing work on retry, on the next model when one is used up', async () => {
+    limitedModels.add('openai/gpt-oss-120b');
+    usedModels.length = 0;
+    await runAIAnalysisForCampaign(campaign, 'u1');
+    assert.ok(usedModels.length > 0 && usedModels.every((m) => m === 'llama-3.3-70b-versatile'), usedModels.join());
+    limitedModels.clear();
+    (require('../services/aiEngine') as typeof import('../services/aiEngine')).resetAiLimits();
     await runEmailGenerationForCampaign(campaign, 'u1');
     assert.equal((await rowOf('info@bright-dental.example')).email_generation_status, 'Ready');
     assert.equal((await rowOf('office@city-plumb.example')).email_generation_status, 'Manual Review');
@@ -586,6 +615,9 @@ async function main() {
     assert.ok(counted.counts['owner@me.example'].sent >= 1, 'sends from the main address are counted too');
     assert.equal(counted.counts['me@pending.example'].sent, 0);
     assert.ok(counted.counts['info@toolout.example'].lastSentAt);
+    const perCampaign: any = await (await api('/api/sender/campaigns')).json();
+    await until('campaign addresses saved', async () => ((await (await api('/api/sender/campaigns')).json()) as any).campaigns.c?.['']?.sent === 1);
+    assert.equal(perCampaign.campaigns.c['info@toolout.example'].sent, 1, 'the campaign shows the alias it sent from');
     sentMail.splice(before);
   });
 
