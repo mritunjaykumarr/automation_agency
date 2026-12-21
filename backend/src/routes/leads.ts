@@ -103,7 +103,7 @@ router.get('/action', handle(async (_req, res, userId) => {
 
 router.post('/action', handle(async (req, res, userId) => {
   const action = req.body?.action as LeadAction;
-  if (!['analyze', 'write', 'send'].includes(action)) return res.status(400).json({ error: 'Unknown step' });
+  if (!['analyze', 'write', 'send', 'all'].includes(action)) return res.status(400).json({ error: 'Unknown step' });
   const ids = idsFrom(req);
   // "Everything" has to be asked for, so a missing list can never mean all leads.
   if (!ids && req.body?.all !== true) return res.status(400).json({ error: 'Choose at least one lead' });

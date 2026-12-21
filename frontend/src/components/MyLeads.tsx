@@ -279,6 +279,7 @@ export function MyLeads({ onStart }: { onStart: () => void }) {
 
       <LeadActions
         ids={allMatching ? null : [...picked]}
+        picks={!allMatching && leads.filter((l) => picked.has(l.id)).length === picked.size ? leads.filter((l) => picked.has(l.id)) : null}
         count={allMatching ? Math.min(total, 500) : picked.size}
         filter={{ type, search }}
         onClear={clearPicked}

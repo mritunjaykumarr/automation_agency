@@ -653,6 +653,7 @@ async function main() {
 
     // A second selection goes into the same sheet, below the first.
     await act('analyze', ['pick-other']);
+    assert.equal(db.leads!.find((l) => l.id === 'pick-other')!.ai_analysis_status, 'Completed', 'My leads shows the lead as analysed');
     assert.equal(Object.values(sheets).filter((s) => s.name.includes('My Leads')).length, 1);
     assert.deepEqual(own[0]!.rows.slice(1).map((r) => r[3]), ['hello@solo.example', 'hello@other.example']);
 
@@ -665,6 +666,15 @@ async function main() {
     await until('picked email', () => sentMail.length === before + 1);
     await until('status', () => solo.email_status === 'Sent');
     assert.match((await act('send', ['pick-hello'])).message, /already emailed/);
+
+    // One button does everything: writes the email and queues it for sending.
+    const { accountSendingTracker } = require('../services/accountSendingTracker') as typeof import('../services/accountSendingTracker');
+    accountSendingTracker.resetCooldown('u1'); // the steps above used the daily limit
+    const everything = await act('all', ['pick-other']);
+    assert.equal(everything.action, 'all');
+    assert.match(everything.message, /1 email is ready to send\. Sending 1 email/);
+    await until('the analysed lead is written and sent', () => sentMail.some((m) => m.to === 'hello@other.example'));
+    await until('status', () => db.leads!.find((l) => l.id === 'pick-other')!.email_status === 'Sent');
 
     await api('/api/leads/remove', { method: 'POST', body: JSON.stringify({ ids: ['pick-media'] }) });
     const all: any = await (await api('/api/leads?search=brand')).json();

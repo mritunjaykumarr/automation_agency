@@ -202,6 +202,12 @@ export default function HandbookPage() {
             <Section id="leads" title="My leads">
               <p><em>My leads</em> holds every lead from every search. Use the filters to narrow the list: <em>With email</em>, <em>With phone</em>, <em>No website</em>, <em>Ready to send</em>, <em>Needs review</em> and <em>Sent</em>. The search box finds a lead by name, email, phone or business type.</p>
               <Shot id="my-leads" />
+              <h3>Working with selected leads</h3>
+              <p>Tick the leads you want, then either press <em>Do all 3 steps</em>, or run the steps one at a time.</p>
+              <ul>
+                <li><strong>Do all 3 steps</strong> analyses each website, writes the emails and sends them, without you pressing anything else. Each email goes out in its lead&rsquo;s morning, their time. Emails that need your review are not sent, and the daily limit still applies.</li>
+                <li><strong>One at a time:</strong> <em>1. AI analysis</em>, <em>2. Write emails</em>, <em>3. Send emails</em>. The next step to run is highlighted. A step that is finished for every selected lead shows a tick and can&rsquo;t be pressed again. The number on a step is how many selected leads still need it.</li>
+              </ul>
               <h3>What each status means</h3>
               <dl>
                 <Term name="New">Saved, nothing done yet.</Term>

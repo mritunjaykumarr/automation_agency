@@ -4,6 +4,7 @@ import { supabase } from './supabase';
 import { logger } from '../utils/logger';
 import { accountSendingTracker } from './accountSendingTracker';
 import { deliveryQueue } from './deliveryQueue';
+import { syncStatuses } from './leadStore';
 import { timeIn } from './sendWindow';
 import { createLiveCRMSheet, getCampaignSheets, getSheetLeads, isReadyToSend, SheetLeadWriter } from './googleSheetsService';
 import { pipelineOrchestrator } from './pipelineOrchestrator';
@@ -18,7 +19,8 @@ import { isAIStageActive, runAIAnalysisForCampaign, runEmailGenerationForCampaig
  * those rows only. Nothing else in those campaigns is touched or sent.
  */
 
-export type LeadAction = 'analyze' | 'write' | 'send';
+/** 'all' = analyse, write, then queue the ready emails for sending. */
+export type LeadAction = 'analyze' | 'write' | 'send' | 'all';
 
 export interface LeadActionState {
   action: LeadAction;
@@ -170,27 +172,8 @@ async function run(userId: string, selected: any[], action: LeadAction) {
   const open = usable.filter((l) => !contacted.includes(l) && !unreadable.includes(l));
 
   if (action === 'send') {
-    const ready = open.map((l) => rows.get(l.email)).filter((t): t is Target => Boolean(t && isReadyToSend(t.row)));
-    if (ready.length < open.length) notes.push(`${open.length - ready.length} have no approved email yet. Write or review it first.`);
-    if (ready.length === 0) return update(userId, { status: 'completed', message: ['Nothing to send.', ...notes].join(' ') });
-
-    const account = await accountSendingTracker.getAccountConfig(userId);
-    const check = accountSendingTracker.canSend(account);
-    if (!check.allowed) throw new Error(check.reason || 'Your daily sending limit is reached.');
-    // Only as many as the limit allows are queued, so nothing is sent later unasked.
-    const room = Math.max(0, account.dailyLimit - account.emailsSentToday - deliveryQueue.waitingCount(userId));
-    const batch = ready.slice(0, room);
-    if (ready.length > batch.length) notes.unshift(`${ready.length - batch.length} are over your limit of ${account.dailyLimit} in 24 hours. Send them tomorrow.`);
-    if (stopRequested.has(userId)) return update(userId, { status: 'stopped', message: 'Stopped. Nothing was sent.' });
-    for (const [campaignId, only] of group(batch)) await deliveryQueue.startCampaignDelivery(campaignId, userId, only);
-    let started = batch.length ? `Sending ${plural(batch.length, 'email', 'emails')}, one every ${account.sendDelaySeconds} seconds.` : 'No email was sent.';
-    const next = batch.length ? await deliveryQueue.nextSend(userId) : null;
-    let nextAt: string | undefined;
-    if (next && next.at.getTime() > Date.now() + 60_000) {
-      nextAt = next.at.toISOString();
-      started = `${plural(batch.length, 'email is', 'emails are')} queued and will go out in each lead's morning. The first goes ${timeIn(next.zone, next.at)} ${next.place} time.`;
-    }
-    return update(userId, { status: 'completed', done: batch.length, total: batch.length, nextAt, message: [started, ...notes].join(' ') });
+    const sent = await queueSend(userId, open, rows, notes);
+    return update(userId, { status: sent.stopped ? 'stopped' : 'completed', done: sent.queued, total: sent.queued, nextAt: sent.nextAt, message: [sent.message, ...notes].join(' ') });
   }
 
   const missing = open.filter((l) => !rows.has(l.email));
@@ -202,9 +185,10 @@ async function run(userId: string, selected: any[], action: LeadAction) {
 
   const targets = open.map((l) => rows.get(l.email)).filter((t): t is Target => Boolean(t));
   const toAnalyse = targets.filter((t) => t.row.ai_analysis_status !== 'Completed');
-  const toWrite = action === 'write' ? targets.filter((t) => progressOf(t.row) < 3) : [];
-  const doneBefore = action === 'write' ? targets.length - toWrite.length : targets.length - toAnalyse.length;
-  if (doneBefore) notes.push(`${doneBefore} were ${action === 'write' ? 'written' : 'analysed'} before.`);
+  const writes = action === 'write' || action === 'all';
+  const toWrite = writes ? targets.filter((t) => progressOf(t.row) < 3) : [];
+  const doneBefore = writes ? targets.length - toWrite.length : targets.length - toAnalyse.length;
+  if (doneBefore) notes.push(`${doneBefore} were ${writes ? 'written' : 'analysed'} before.`);
 
   const step = async (label: string, work: Target[], job: typeof runAIAnalysisForCampaign) => {
     if (work.length === 0 || stopRequested.has(userId)) return;
@@ -223,12 +207,14 @@ async function run(userId: string, selected: any[], action: LeadAction) {
     activeCampaigns.delete(userId);
   };
 
-  await step('Analysing websites', action === 'write' ? toAnalyse.filter((t) => toWrite.includes(t)) : toAnalyse, runAIAnalysisForCampaign);
-  if (action === 'write') await step('Writing emails', toWrite, runEmailGenerationForCampaign);
+  await step('Analysing websites', writes ? toAnalyse.filter((t) => toWrite.includes(t)) : toAnalyse, runAIAnalysisForCampaign);
+  if (writes) await step('Writing emails', toWrite, runEmailGenerationForCampaign);
 
   // Count from the sheets what really happened.
   const after = (await findRows(userId, open)).rows;
-  const result = (action === 'write' ? toWrite : toAnalyse).map((t) => after.get(String(t.row.email).toLowerCase().trim())?.row).filter(Boolean);
+  const result = (writes ? toWrite : toAnalyse).map((t) => after.get(String(t.row.email).toLowerCase().trim())?.row).filter(Boolean);
+  // My leads shows the status from its own table: copy it once more for every lead handled.
+  await syncStatuses(userId, result).catch((err: any) => logger.warn(`[LeadActions] Status copy failed: ${err.message}`));
   const count = (test: (row: any) => boolean) => result.filter(test).length;
   const summary: string[] = [];
   if (action === 'analyze') {
@@ -241,5 +227,41 @@ async function run(userId: string, selected: any[], action: LeadAction) {
   const failures = result.filter((r) => r.ai_analysis_status === 'Failed' || r.email_generation_status === 'Failed');
   if (failures.length) summary.push(`${failures.length} failed and can be tried again (${String(failures[0].error_message).slice(0, 140)}).`);
   const stopped = stopRequested.has(userId);
+  if (action === 'all' && !stopped) {
+    const sent = await queueSend(userId, open, after, [], true);
+    return update(userId, { status: sent.stopped ? 'stopped' : 'completed', done: sent.queued, total: sent.queued, nextAt: sent.nextAt, message: [...summary, sent.message, ...new Set(notes)].join(' ') });
+  }
   update(userId, { status: stopped ? 'stopped' : 'completed', message: [...(stopped ? ['Stopped.'] : []), ...summary, ...new Set(notes)].join(' ') });
+}
+
+/**
+ * Queues the ready emails of these leads. They go out one by one, each in its
+ * lead's send window. Only as many as the daily limit allows are queued, so
+ * nothing is sent later unasked.
+ */
+async function queueSend(userId: string, open: any[], rows: Map<string, Target>, notes: string[], afterWriting = false) {
+  const ready = open.map((l) => rows.get(l.email)).filter((t): t is Target => Boolean(t && isReadyToSend(t.row)));
+  if (!afterWriting && ready.length < open.length) notes.push(`${open.length - ready.length} have no approved email yet. Write or review it first.`);
+  if (ready.length === 0) return { queued: 0, stopped: false, nextAt: undefined, message: afterWriting ? 'Nothing to send.' : 'Nothing to send.' };
+
+  const account = await accountSendingTracker.getAccountConfig(userId);
+  const check = accountSendingTracker.canSend(account);
+  if (!check.allowed) {
+    if (afterWriting) return { queued: 0, stopped: false, nextAt: undefined, message: `Nothing was sent: ${check.reason || 'your daily sending limit is reached.'} The emails stay ready to send.` };
+    throw new Error(check.reason || 'Your daily sending limit is reached.');
+  }
+  const room = Math.max(0, account.dailyLimit - account.emailsSentToday - deliveryQueue.waitingCount(userId));
+  const batch = ready.slice(0, room);
+  if (ready.length > batch.length) notes.unshift(`${ready.length - batch.length} are over your limit of ${account.dailyLimit} in 24 hours. They stay ready: send them tomorrow.`);
+  if (stopRequested.has(userId)) return { queued: 0, stopped: true, nextAt: undefined, message: 'Stopped. Nothing was sent.' };
+  for (const [campaignId, only] of group(batch)) await deliveryQueue.startCampaignDelivery(campaignId, userId, only);
+
+  let message = batch.length ? `Sending ${plural(batch.length, 'email', 'emails')}, one every ${account.sendDelaySeconds} seconds.` : 'No email was sent.';
+  const next = batch.length ? await deliveryQueue.nextSend(userId) : null;
+  let nextAt: string | undefined;
+  if (next && next.at.getTime() > Date.now() + 60_000) {
+    nextAt = next.at.toISOString();
+    message = `${plural(batch.length, 'email is', 'emails are')} queued and will go out in each lead's morning. The first goes ${timeIn(next.zone, next.at)} ${next.place} time.`;
+  }
+  return { queued: batch.length, stopped: false, nextAt, message };
 }

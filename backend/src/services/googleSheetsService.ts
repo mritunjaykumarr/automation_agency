@@ -535,7 +535,8 @@ async function copyStatusToLead(userId: string, email: string | undefined, updat
   }
   if (Object.keys(patch).length === 0) return;
   try {
-    const { error } = await supabase.from('leads').update(patch).eq('user_id', userId).eq('email', email);
+    // Case is ignored: an address saved as "Info@Site.com" is the same lead.
+    const { error } = await supabase.from('leads').update(patch).eq('user_id', userId).ilike('email', email.trim().replace(/[\\%_]/g, (c) => `\\${c}`));
     if (error) logger.warn(`[LeadStatus] ${error.message}`);
   } catch (err: any) {
     logger.warn(`[LeadStatus] ${err.message}`);
