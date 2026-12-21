@@ -163,7 +163,7 @@ ALTER TABLE public.user_profiles
     ADD COLUMN IF NOT EXISTS postal_address TEXT;
 
 -- ---------- Who may sign in ------------------------------------------
--- Owners (OWNER_EMAILS on the server, default support@thedevscales.online)
+-- Owners (OWNER_EMAILS on the server, default info@thedevscales.online)
 -- add and remove people from Settings. Everyone else is refused.
 CREATE TABLE IF NOT EXISTS public.allowed_users (
     email TEXT PRIMARY KEY CHECK (email = lower(email)),

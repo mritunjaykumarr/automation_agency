@@ -1,3 +1,4 @@
+import { getSendWindow, setSendWindow } from '../services/sendWindow';
 import { Request, Response } from 'express';
 import { runAIAnalysisForCampaign, runEmailGenerationForCampaign } from '../workers/aiWorker';
 import { getCampaignSheets, getSheetLeads, invalidateSheetCache, updateSheetRowColumns } from '../services/googleSheetsService';
@@ -399,6 +400,8 @@ export const getSendingSettings = async (req: Request, res: Response) => {
       nextAvailableTime: config.nextAvailableTime || 'Available Now',
       isCooldownActive: config.isCooldownActive,
       currentSendingStatus: config.currentSendingStatus,
+      sendWindow: await getSendWindow(userId),
+      schedule: deliveryQueue.getSchedule(userId),
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -407,11 +410,12 @@ export const getSendingSettings = async (req: Request, res: Response) => {
 
 export const updateSendingSettings = async (req: Request, res: Response) => {
   const userId = (req as any).user?.id as string;
-  const { dailyLimit, sendDelaySeconds, cooldownHours } = req.body;
+  const { dailyLimit, sendDelaySeconds, cooldownHours, sendWindow } = req.body;
   if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
   try {
     await accountSendingTracker.getAccountConfig(userId); // load saved values first
+    const window = sendWindow !== undefined ? await setSendWindow(userId, sendWindow) : await getSendWindow(userId);
     const updated = accountSendingTracker.updateSettings(userId, {
       dailyLimit: typeof dailyLimit === 'number' ? dailyLimit : undefined,
       sendDelaySeconds: typeof sendDelaySeconds === 'number' ? sendDelaySeconds : undefined,
@@ -423,6 +427,7 @@ export const updateSendingSettings = async (req: Request, res: Response) => {
         dailyLimit: updated.dailyLimit,
         sendDelaySeconds: updated.sendDelaySeconds,
         cooldownHours: updated.cooldownHours,
+        sendWindow: window,
       },
     });
   } catch (error: any) {

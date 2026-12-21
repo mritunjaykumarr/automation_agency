@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, BookOpen, Download, LogIn, Mail } from 'lucide-react';
 import { TOUR } from '../content/tour';
 
-const SUPPORT = 'support@thedevscales.online';
+const SUPPORT = 'info@thedevscales.online';
 const HANDBOOK_PDF = '/The-Dev-Scales-Handbook.pdf';
 const POINTER_COLORS = ['#23408F', '#B42330', '#1D6E44', '#A0600A', '#0E7490', '#7A3E9D'];
 
@@ -63,7 +63,7 @@ function Envelope({ compact = false, pins = false }: { compact?: boolean; pins?:
       <div className={`rounded-[5px] bg-[#fff] ${compact ? 'p-4' : 'p-5 sm:p-7'}`}>
         <div className="flex items-start justify-between gap-4 border-b border-[#DDE0E6] pb-3">
           <div className="min-w-0 text-[13px] leading-relaxed text-[#5E6573]">
-            <div className="truncate"><span className="inline-block w-16">From</span><span className="text-[#1B1F27]">support@thedevscales.online</span></div>
+            <div className="truncate"><span className="inline-block w-16">From</span><span className="text-[#1B1F27]">info@thedevscales.online</span></div>
             <div className="truncate"><span className="inline-block w-16">To</span><span className="text-[#1B1F27]">hello@oakwoodfamilydental.co.uk</span></div>
             <div className="truncate"><span className="inline-block w-16">Subject</span><Pin n={1} show={pins} /><span className="font-semibold text-[#1B1F27]">Booking button on Oakwood&rsquo;s homepage</span></div>
           </div>

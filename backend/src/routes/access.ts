@@ -12,7 +12,7 @@ router.get('/me', requireSignedIn as any, async (req: AuthenticatedRequest, res:
     allowed: await isAllowed(email),
     owner: isOwner(email),
     open: accessIsOpen(),
-    contact: 'support@thedevscales.online',
+    contact: 'info@thedevscales.online',
   });
 });
 

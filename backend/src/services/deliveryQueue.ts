@@ -5,6 +5,8 @@ import { logger } from '../utils/logger';
 import { addTracking } from '../utils/trackingTokens';
 import { pipelineOrchestrator } from './pipelineOrchestrator';
 import { accountSendingTracker } from './accountSendingTracker';
+import { getSendWindow, isOpen, leadZone, nextOpen, timeIn, LeadZone, SendWindowSettings } from './sendWindow';
+import { updateUserSettings } from './userSettingsStore';
 
 interface QueueItem {
   id: string;
@@ -14,6 +16,41 @@ interface QueueItem {
   subject: string;
   body: string;
   networkRetries: number;
+  /** Where the lead is, for the send window. */
+  zone: LeadZone;
+}
+
+export interface CampaignSchedule {
+  waiting: number;
+  /** When the next email of this campaign can go out (ISO), or null when one can go now. */
+  nextAt: string | null;
+  place: string;
+  reason: string;
+}
+
+const TERMINAL = new Set(['Completed', 'Stopped', 'Paused', 'Failed']);
+
+/**
+ * Campaigns with emails waiting are written to the user's settings, so they
+ * carry on after a restart. `rows` null means every approved email of the campaign.
+ */
+function markDelivery(userId: string, campaignId: string, only?: Set<number>) {
+  return updateUserSettings(userId, (current) => {
+    const all = { ...(current.deliveries || {}) } as Record<string, { rows: number[] | null; since: string }>;
+    const before = all[campaignId];
+    const rows = !only || (before && before.rows === null) ? null : [...new Set([...(before?.rows || []), ...only])];
+    all[campaignId] = { rows, since: before?.since || new Date().toISOString() };
+    return { deliveries: all };
+  });
+}
+
+function unmarkDelivery(userId: string, campaignId: string) {
+  return updateUserSettings(userId, (current) => {
+    if (!current.deliveries?.[campaignId]) return {};
+    const all = { ...current.deliveries };
+    delete all[campaignId];
+    return { deliveries: all };
+  });
 }
 
 interface UserSendingState {
@@ -23,9 +60,13 @@ interface UserSendingState {
   activeRun: symbol | null;
   sent: Map<string, number>; // per campaign, in this session
   failed: Map<string, number>;
+  /** Last "waiting for the send window" message per campaign. */
+  schedule: Map<string, CampaignSchedule>;
 }
 
 const MAX_NETWORK_RETRIES = 3;
+/** How often a queue that waits for a send window looks again. */
+const WAIT_CHECK_MS = Number(process.env.SEND_WINDOW_CHECK_MS) || 30_000;
 
 class DeliveryQueue {
   // Per-user queue and state isolation: one Gmail account sends one email at a time
@@ -34,7 +75,7 @@ class DeliveryQueue {
   private getUserState(userId: string): UserSendingState {
     let state = this.userStates.get(userId);
     if (!state) {
-      state = { queue: [], activeRun: null, sent: new Map(), failed: new Map() };
+      state = { queue: [], activeRun: null, sent: new Map(), failed: new Map(), schedule: new Map() };
       this.userStates.set(userId, state);
     }
     return state;
@@ -44,8 +85,31 @@ class DeliveryQueue {
     return this.getUserState(userId).queue.length;
   }
 
+  /** Campaigns waiting for their leads' send window. */
+  public getSchedule(userId: string): Record<string, CampaignSchedule> {
+    return Object.fromEntries(this.getUserState(userId).schedule);
+  }
+
+  /** When the first waiting email can go out, for messages. Null when the queue is empty. */
+  public async nextSend(userId: string): Promise<{ at: Date; place: string; zone: string } | null> {
+    const state = this.getUserState(userId);
+    if (state.queue.length === 0) return null;
+    const settings = await getSendWindow(userId);
+    const now = new Date();
+    let best: { at: Date; place: string; zone: string } | null = null;
+    for (const zone of new Map(state.queue.map((q) => [q.zone.zone, q.zone])).values()) {
+      const at = nextOpen(zone.zone, now, settings);
+      if (at && (!best || at < best.at)) best = { at, place: zone.place, zone: zone.zone };
+    }
+    return best;
+  }
+
   private emitProgress(userId: string, campaignId: string, status: string, extra: Record<string, unknown> = {}) {
     const state = this.getUserState(userId);
+    if (TERMINAL.has(status)) {
+      state.schedule.delete(campaignId);
+      void unmarkDelivery(userId, campaignId);
+    }
     const sent = state.sent.get(campaignId) || 0;
     const failed = state.failed.get(campaignId) || 0;
     const waiting = state.queue.filter((item) => item.campaignId === campaignId).length;
@@ -112,12 +176,14 @@ class DeliveryQueue {
           subject: lead.generated_email_subject,
           body: lead.generated_email_body,
           networkRetries: 0,
+          zone: leadZone(lead),
         });
       }
       if (!state.activeRun) {
         state.sent.clear();
         state.failed.clear();
       }
+      await markDelivery(userId, campaignId, only);
       logger.info(`[DeliveryQueue] ${ready.length} approved emails queued for campaign ${campaignId}`);
       this.emitProgress(userId, campaignId, 'Running');
       void this.run(userId);
@@ -169,7 +235,40 @@ class DeliveryQueue {
     for (const item of state.queue) waiting.set(item.campaignId, (waiting.get(item.campaignId) || 0) + 1);
     state.queue = [];
     state.activeRun = null;
-    for (const [id, count] of waiting) pipelineOrchestrator.onEmailSendingLimitHit(userId, id, reason, sentToday, count);
+    for (const [id, count] of waiting) {
+      state.schedule.delete(id);
+      // Only automatic campaigns carry on by themselves after the limit.
+      if (count === 0 || pipelineOrchestrator.getCampaignMode(id, userId) !== 'automatic') void unmarkDelivery(userId, id);
+      pipelineOrchestrator.onEmailSendingLimitHit(userId, id, reason, sentToday, count);
+    }
+  }
+
+  /** Tells each waiting campaign when its next email goes out. Only sends an update when that time changes. */
+  private announceWait(userId: string, state: UserSendingState, settings: SendWindowSettings) {
+    const now = new Date();
+    const zoneNext = new Map<string, Date | null>();
+    const byCampaign = new Map<string, { waiting: number; at: Date | null; zone: LeadZone }>();
+    for (const item of state.queue) {
+      if (!zoneNext.has(item.zone.zone)) zoneNext.set(item.zone.zone, nextOpen(item.zone.zone, now, settings));
+      const at = zoneNext.get(item.zone.zone)!;
+      const entry = byCampaign.get(item.campaignId);
+      if (!entry) byCampaign.set(item.campaignId, { waiting: 1, at, zone: item.zone });
+      else {
+        entry.waiting++;
+        if (at && (!entry.at || at < entry.at)) Object.assign(entry, { at, zone: item.zone });
+      }
+    }
+    for (const [campaignId, { waiting, at, zone }] of byCampaign) {
+      const nextAt = at ? at.toISOString() : null;
+      const before = state.schedule.get(campaignId);
+      if (before && before.nextAt === nextAt && before.waiting === waiting) continue;
+      const reason = at
+        ? `Waiting for the right time to send. The next email goes out ${timeIn(zone.zone, at)} ${zone.place} time.`
+        : 'Waiting for the right time to send. Check the sending days in Settings.';
+      const entry: CampaignSchedule = { waiting, nextAt, place: zone.place, reason };
+      state.schedule.set(campaignId, entry);
+      this.emitProgress(userId, campaignId, 'Scheduled', { reason, nextAt });
+    }
   }
 
   private async sendLoop(userId: string, state: UserSendingState, isCurrent: () => boolean) {
@@ -177,15 +276,25 @@ class DeliveryQueue {
     const provider = getEmailProvider('gmail');
 
     while (isCurrent() && state.queue.length > 0) {
-      const next = state.queue[0]!;
+      // Only emails whose lead is in its send window go now; the rest wait their turn.
+      const windowSettings = await getSendWindow(userId);
+      const openAt = state.queue.findIndex((q) => isOpen(q.zone.zone, new Date(), windowSettings));
+      if (openAt < 0) {
+        this.announceWait(userId, state, windowSettings);
+        await new Promise((res) => setTimeout(res, WAIT_CHECK_MS));
+        continue;
+      }
+
+      const next = state.queue[openAt]!;
       const check = accountSendingTracker.canSend(account);
       if (!check.allowed) {
         this.hold(userId, state, next.campaignId, check.reason || 'Daily sending limit reached.', account.emailsSentToday);
         return;
       }
 
-      const item = state.queue.shift()!;
+      const item = state.queue.splice(openAt, 1)[0]!;
       const { campaignId, rowIndex } = item;
+      if (state.schedule.delete(campaignId)) this.emitProgress(userId, campaignId, 'Running');
       await updateSheetRowColumns(userId, campaignId, rowIndex, [{ range: 'M', values: [['Sending']] }]);
       this.emitProgress(userId, campaignId, 'Running', {
         currentEmail: item.email,
@@ -263,7 +372,7 @@ class DeliveryQueue {
           item.networkRetries++;
           await setRow('Pending', 'Not Sent');
           await new Promise((res) => setTimeout(res, error.retryDelayMs || 30000));
-          if (isCurrent()) state.queue.unshift(item);
+          if (isCurrent()) state.queue.splice(openAt, 0, item);
           continue;
         }
         state.failed.set(campaignId, (state.failed.get(campaignId) || 0) + 1);
@@ -280,3 +389,4 @@ class DeliveryQueue {
 }
 
 export const deliveryQueue = new DeliveryQueue();
+

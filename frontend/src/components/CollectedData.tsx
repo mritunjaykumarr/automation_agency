@@ -145,6 +145,7 @@ export function CollectedData() {
         blocked?: number;
         reason?: string;
         currentEmail?: string;
+        nextAt?: string | null;
       }
     >
   >({});
@@ -171,6 +172,17 @@ export function CollectedData() {
       if (res.ok) {
         const data = await res.json();
         setSendingSettings(data);
+        // Campaigns waiting for their leads' morning, so the card shows it after a page reload.
+        const schedule = (data.schedule || {}) as Record<string, { waiting: number; nextAt: string | null; reason: string }>;
+        setProgressData((prev) => {
+          const next = { ...prev };
+          for (const [id, plan] of Object.entries(schedule)) {
+            if (!next[id] || next[id].status === 'Scheduled') {
+              next[id] = { stage: 'Email Campaign', status: 'Scheduled', total: plan.waiting, completed: 0, reason: plan.reason, nextAt: plan.nextAt };
+            }
+          }
+          return next;
+        });
         setEditDailyLimit(data.dailyLimit || 5);
         setEditDelaySeconds(data.sendDelaySeconds || 30);
       }
@@ -189,7 +201,7 @@ export function CollectedData() {
   useEffect(() => {
     type Progress = {
       campaignId: string; stage: string; status: string; total: number; completed: number;
-      failed?: number; blocked?: number; reason?: string; currentEmail?: string;
+      failed?: number; blocked?: number; reason?: string; currentEmail?: string; nextAt?: string | null;
     };
     const refresh = () => {
       fetchCampaigns();
@@ -897,7 +909,7 @@ export function CollectedData() {
                   <div className="flex justify-between items-center text-xs font-mono">
                     <span className="text-zinc-200 font-bold flex items-center gap-2">
                       {liveProg.status === 'Running' && <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-400" />}
-                      Stage: {liveProg.stage} ({liveProg.status})
+                      Stage: {liveProg.stage} ({liveProg.status === 'Scheduled' ? 'waiting for the right time' : liveProg.status})
                     </span>
                     <span className="text-zinc-400">
                       {liveProg.completed} / {liveProg.total} completed ({progPct}%)
@@ -911,7 +923,14 @@ export function CollectedData() {
                     />
                   </div>
 
-                  {liveProg.reason && <p className="text-xs text-amber-200">{liveProg.reason}</p>}
+                  {liveProg.reason && (
+                    <p className="text-xs text-amber-200">
+                      {liveProg.reason}
+                      {liveProg.status === 'Scheduled' && liveProg.nextAt && (
+                        <> That is {new Date(liveProg.nextAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} your time.</>
+                      )}
+                    </p>
+                  )}
 
                   {liveProg.currentEmail && (
                     <span className="text-[10px] text-zinc-500 font-mono block truncate">
@@ -921,7 +940,7 @@ export function CollectedData() {
 
                   {/* Stage Pause / Stop Buttons */}
                   <div className="flex gap-2 pt-1">
-                    {liveProg.status === 'Running' && (
+                    {(liveProg.status === 'Running' || liveProg.status === 'Scheduled') && (
                       <>
                         <button
                           onClick={() => pauseRunningStage(c.id, liveProg.stage)}

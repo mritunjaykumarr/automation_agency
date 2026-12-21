@@ -5,7 +5,7 @@ import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
 import { countLeads, exportLeads, importLeads, leadStats, listLeads, pickLeads, removeLeads, syncStatuses } from '../services/leadStore';
 import { getCampaignSheets, getSheetLeads } from '../services/googleSheetsService';
 import { isIgnoredWebsite, normalisePhone, registrableDomain } from '../services/scraperExtraction';
-import { getTenantProfile, invalidateProfileCache } from '../utils/tenantConfig';
+import { DEFAULT_PROFILE, getTenantProfile, invalidateProfileCache } from '../utils/tenantConfig';
 import { greetingFor, outreachHtml } from '../services/emailTemplate';
 import { findRows, getLeadActionState, startLeadAction, stopLeadAction, type LeadAction } from '../services/leadActions';
 import { supabase } from '../services/supabase';
@@ -148,6 +148,11 @@ router.get('/profile', handle(async (_req, res, userId) => {
   res.json({
     display_name: p.name, title: p.title, agency_name: p.agencyName, portfolio_url: p.portfolioUrl,
     calendly_url: p.calendlyFallbackUrl, email: p.email || '', phone: p.phone || '', postal_address: p.postalAddress || '',
+    defaults: {
+      title: DEFAULT_PROFILE.title, agency_name: DEFAULT_PROFILE.agencyName, portfolio_url: DEFAULT_PROFILE.portfolioUrl,
+      calendly_url: DEFAULT_PROFILE.calendlyFallbackUrl, email: DEFAULT_PROFILE.email || '', phone: DEFAULT_PROFILE.phone || '',
+      postal_address: DEFAULT_PROFILE.postalAddress || '',
+    },
   });
 }) as any);
 
