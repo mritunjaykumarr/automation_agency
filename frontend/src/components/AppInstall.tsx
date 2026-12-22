@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Download } from 'lucide-react';
+import { playTone } from '../lib/notifications';
 
 /** Chrome's install prompt event (not in the standard DOM types). */
 interface InstallPromptEvent extends Event {
@@ -14,6 +15,12 @@ export function ServiceWorkerSetup() {
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch(() => undefined);
+    // A notification that arrives while the app is open asks the app to play its tone.
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'play-tone') playTone();
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, []);
   return null;
 }

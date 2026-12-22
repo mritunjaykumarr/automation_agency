@@ -15,6 +15,7 @@ import { CountryFlag } from '../components/CountryFlag';
 import { TestModeTab } from '../components/TestModeTab';
 import { LandingPage } from '../components/LandingPage';
 import { InstallAppButton } from '../components/AppInstall';
+import { currentSubscription, playTone } from '../lib/notifications';
 import { NoAccess } from '../components/NoAccess';
 import { SenderPrompt } from '../components/SenderSettings';
 import { WarmupTab } from '../components/WarmupTab';
@@ -261,11 +262,23 @@ export default function Home() {
       };
       // Keep the last 200 lines
       const onLog = (msg: string) => setLogs((prev) => [...prev, msg].slice(-200));
-      const onComplete = (data: { leadsCount: number; googleSheetUrl?: string }) =>
+      // The tone for live updates, on devices that don't get notifications (those play it from the notification).
+      let pushHere = false;
+      void currentSubscription().then((sub) => { pushHere = Boolean(sub); }).catch(() => undefined);
+      const chime = () => { if (!pushHere) playTone(); };
+      const onComplete = (data: { leadsCount: number; googleSheetUrl?: string }) => {
+        chime();
         setScraper((prev) => ({ ...prev, status: 'completed', googleSheetUrl: data.googleSheetUrl }));
+      };
       const onSent = () => setScraper((prev) => ({ ...prev, emailsSent: (prev.emailsSent || 0) + 1 }));
-      const onReplied = () => setScraper((prev) => ({ ...prev, emailsReplied: (prev.emailsReplied || 0) + 1 }));
-      const onBooked = () => setScraper((prev) => ({ ...prev, meetingsBooked: (prev.meetingsBooked || 0) + 1 }));
+      const onReplied = () => {
+        chime();
+        setScraper((prev) => ({ ...prev, emailsReplied: (prev.emailsReplied || 0) + 1 }));
+      };
+      const onBooked = () => {
+        chime();
+        setScraper((prev) => ({ ...prev, meetingsBooked: (prev.meetingsBooked || 0) + 1 }));
+      };
       const onError = (data: { message: string }) => setScraperError(data.message);
       const onWarning = (data: { message: string }) => setWarning(data.message);
       const onSenderProblem = (data: { message: string }) => setSenderProblem(data?.message || 'Your From address can no longer be used.');

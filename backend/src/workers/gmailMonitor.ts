@@ -8,6 +8,7 @@ import { CalendlyService } from '../services/calendlyService';
 import { getCampaignSheets, getSheetLeads, updateSheetRowColumns } from '../services/googleSheetsService';
 import { accountSendingTracker } from '../services/accountSendingTracker';
 import { logger } from '../utils/logger';
+import { notify } from '../services/pushService';
 import { deliveryQueue } from '../services/deliveryQueue';
 import { pipelineOrchestrator } from '../services/pipelineOrchestrator';
 import { GmailProvider } from '../services/email/GmailProvider';
@@ -202,6 +203,7 @@ export class GmailMonitor {
       { range: 'AI', values: [[now()]] },
     ]);
     io.to(userId).emit('lead:replied', { campaignId, leadId: lead.id, email, snippet: message.text.slice(0, 200) });
+    notify(userId, { title: `New reply from ${lead.business_name || email}`, body: message.text.replace(/\s+/g, ' ').trim().slice(0, 140) || 'Open the app to read it.', tag: `reply-${email}` });
 
     const tenant = await getTenantProfile(userId);
     const setStatus = (status: string, extra: { range: string; values: any[][] }[] = []) =>
@@ -289,6 +291,7 @@ export class GmailMonitor {
             { range: 'Z', values: [['Calendly Booked']] },
             { range: 'AI', values: [[new Date().toISOString()]] },
           ]);
+          notify(userId, { title: 'Meeting booked', body: `${lead.business_name || lead.email} booked a call with you.`, tag: `meeting-${lead.email}` });
           io.to(userId).emit('lead:meeting_booked', {
             campaignId: campaign.id,
             leadId: lead.id,

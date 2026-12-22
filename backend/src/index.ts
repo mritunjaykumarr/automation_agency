@@ -2,6 +2,7 @@ import warmupRoutes from './routes/warmup';
 import { startWarmupWorker } from './workers/warmupWorker';
 import { startDeliveryResumer } from './workers/deliveryResumer';
 import senderRoutes from './routes/sender';
+import pushRoutes from './routes/push';
 import accessRoutes from './routes/access';
 import { isAllowed } from './services/accessList';
 
@@ -173,6 +174,7 @@ app.use('/api/leads', leadRoutes);
 app.use('/api/access', accessRoutes);
 app.use('/api/sender', senderRoutes);
 app.use('/api/warmup', warmupRoutes);
+app.use('/api/push', pushRoutes);
 
 const PORT = process.env.PORT || 5000;
 if (process.env.NODE_ENV !== 'test' && !process.env.SKIP_SERVER_LISTEN) {

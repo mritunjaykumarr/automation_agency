@@ -1,3 +1,4 @@
+import { notify } from './pushService';
 import { google } from 'googleapis';
 import { supabase } from './supabase';
 import { io } from '../index';
@@ -62,6 +63,7 @@ async function markGoogleConnectionDead(userId: string, reason: string) {
     logger.error(`[GoogleAuth] Failed to clear dead tokens for ${userId}: ${e.message}`);
   }
   try {
+    notify(userId, { title: 'Reconnect your Google account', body: 'Sending and reply checks are paused until you sign in with Google again.', tag: 'google-reconnect' });
     io.to(userId).emit('auth:google_reconnect_required', {
       userId,
       reason,

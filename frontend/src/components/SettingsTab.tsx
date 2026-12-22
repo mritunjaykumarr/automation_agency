@@ -8,6 +8,7 @@ import { useAuthStore } from '../store/authStore';
 import { api } from '../lib/api';
 import { SetupChecklist } from './SetupChecklist';
 import { SendWindowPanel } from './SendWindowPanel';
+import { NotificationPanel } from './NotificationPanel';
 import { AiKeysPanel } from './AiKeysPanel';
 
 type Profile = Record<'display_name' | 'title' | 'agency_name' | 'portfolio_url' | 'calendly_url' | 'email' | 'phone' | 'postal_address', string>;
@@ -70,6 +71,7 @@ export function SettingsTab({ owner = false }: { owner?: boolean }) {
       <SetupChecklist always />
       <section className="desk-panel p-6"><SenderPicker /></section>
       <AiKeysPanel />
+      <NotificationPanel />
       <SendWindowPanel />
       {owner && <AccessManager />}
       {notice && (

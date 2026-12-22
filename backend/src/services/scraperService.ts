@@ -1,3 +1,4 @@
+import { notify } from './pushService';
 import { chromium, Browser, BrowserContext, Page } from 'playwright';
 import dns from 'node:dns/promises';
 import net from 'node:net';
@@ -1179,6 +1180,7 @@ export async function runAdvancedScraper(
       p.keywordsRemaining = 0;
       const known = p.alreadyKnownLeads ? ` ${p.alreadyKnownLeads} were skipped because you already have them.` : '';
       finish('completed', `Done. ${summary}.${known}`);
+      notify(userId, { title: 'Search finished', body: `${p.finalBusinessLeads} ${p.finalBusinessLeads === 1 ? 'lead' : 'leads'} found${p.businessesWithEmail ? `, ${p.businessesWithEmail} with an email address` : ''}.`, tag: `search-${campaignId}` });
       io.to(userId).emit('scraper:complete', {
         leadsCount: p.finalBusinessLeads,
         googleSheetUrl: runState.spreadsheetUrl,
