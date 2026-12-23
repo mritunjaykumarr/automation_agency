@@ -341,7 +341,9 @@ async function loadCampaignSheets(userId: string): Promise<any[]> {
       const hasEmail = (lead: any) => lead.email && lead.email !== 'N/A';
       const totalLeads = rows.length;
       const validEmails = count(hasEmail);
-      const aiCompleted = count((l) => l.ai_analysis_status === 'Completed' || l.ai_analysis_status === 'Skipped');
+      // Only leads with an email are analysed; the rest are skipped and are not counted as analysed.
+      const aiCompleted = count((l) => hasEmail(l) && l.ai_analysis_status === 'Completed');
+      const aiSkipped = totalLeads - validEmails;
       const emailsGenerated = count((l) => ['Ready', 'Completed'].includes(l.email_generation_status));
       const needsReview = count((l) => l.email_generation_status === 'Manual Review');
       const emailsSent = count((l) => l.email_status === 'Sent' || l.email_status === 'Bounced');
@@ -370,7 +372,8 @@ async function loadCampaignSheets(userId: string): Promise<any[]> {
       const scrapingStatus = totalLeads > 0 ? 'Completed' : 'Pending';
       // A step is done when it has nothing left to do (leads without an email need no AI).
       const aiStatus = totalLeads > 0 && aiTodo === 0 ? 'Completed' : aiCompleted > 0 ? 'In Progress' : 'Pending';
-      const emailGenStatus = validEmails > 0 && writeTodo === 0 ? 'Completed' : written > 0 ? 'In Progress' : 'Pending';
+      // Writing is not done while leads with an email still wait for their analysis.
+      const emailGenStatus = validEmails > 0 && writeTodo === 0 && aiTodo === 0 ? 'Completed' : written > 0 ? 'In Progress' : 'Pending';
       const emailCampStatus = sendLimitReached ? 'Blocked' : emailsToSend === 0 && emailsSent > 0 ? 'Completed' : emailsSent > 0 ? 'In Progress' : 'Pending';
 
       // Dynamic next pending stage determination
@@ -411,7 +414,8 @@ async function loadCampaignSheets(userId: string): Promise<any[]> {
         valid_emails: validEmails,
         invalid_emails: 0,
         duplicate_emails: 0,
-        ai_pending: Math.max(0, totalLeads - aiCompleted),
+        ai_pending: Math.max(0, validEmails - aiCompleted),
+        ai_skipped: aiSkipped,
         ai_todo: aiTodo,
         ai_failed: aiFailed,
         write_todo: writeTodo,

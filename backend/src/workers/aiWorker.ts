@@ -112,7 +112,8 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
 
   try {
     const allLeads = (await getSheetLeads(userId, campaignId)).filter((l) => !selection || selection.rows.has(l.sheet_row_index));
-    totalLeads = allLeads.length;
+    // Only leads with an email are analysed, so only they count towards this step's progress.
+    totalLeads = allLeads.filter(hasEmail).length;
     // ONLY process pending or previously failed leads
     // 'Analyzing' is included: no other job is active here, so such a row was
     // left behind by a restart and would otherwise stay stuck forever.
@@ -130,8 +131,8 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
         campaignId,
         stage: 'AI Analysis',
         status: 'Completed',
-        total: allLeads.length,
-        completed: allLeads.length,
+        total: totalLeads,
+        completed: totalLeads,
       });
       // Notify orchestrator for potential auto-chaining
       if (!selection) {
@@ -141,8 +142,8 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
       return;
     }
 
-    logger.info(`[AIWorker] Starting AI Analysis for ${pendingLeads.length} leads in campaign ${campaignId}`);
-    completedCount = allLeads.length - pendingLeads.length;
+    logger.info(`[AIWorker] Starting AI Analysis for ${pendingLeads.length} leads in campaign ${campaignId} (${allLeads.length - totalLeads} without an email skipped)`);
+    completedCount = totalLeads - pendingLeads.length;
     pipelineOrchestrator.updateStageState(
       userId,
       campaignId,
@@ -384,8 +385,8 @@ export async function runEmailGenerationForCampaign(
         campaignId,
         stage: 'Email Generation',
         status: 'Completed',
-        total: allLeads.length,
-        completed: allLeads.length,
+        total: allLeads.filter(hasEmail).length,
+        completed: allLeads.filter(hasEmail).length,
       });
       // Notify orchestrator for potential auto-chaining
       if (!selection) await pipelineOrchestrator.onEmailGenerationCompleted(userId, campaignId);
