@@ -15,6 +15,7 @@ import { CountryFlag } from '../components/CountryFlag';
 import { TestModeTab } from '../components/TestModeTab';
 import { LandingPage } from '../components/LandingPage';
 import { InstallAppButton } from '../components/AppInstall';
+import { KeywordPicker } from '../components/KeywordPicker';
 import { NoAccess } from '../components/NoAccess';
 import { SenderPrompt } from '../components/SenderSettings';
 import { WarmupTab } from '../components/WarmupTab';
@@ -114,7 +115,11 @@ export default function Home() {
   const [maxLeads, setMaxLeads] = useState(50);
   const [continueToEmail, setContinueToEmail] = useState(false);
   const [warning, setWarning] = useState<string | null>(null);
-  const [keywordsInput, setKeywordsInput] = useState<string>('Toy Store, Dentist, Plumber');
+  const [keywordsInput, setKeywordsInput] = useState<string>('roofing contractor, HVAC contractor, plumber');
+  // One city for every business type ('' = the whole country), picked in the New search window.
+  const [searchCity, setSearchCity] = useState<{ city: string; country: string } | null>(null);
+  // Countries ticked before a city narrowed the search to one; brought back when the city is cleared.
+  const regionsBeforeCity = useRef<Set<string> | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -416,6 +421,13 @@ export default function Home() {
     setShowRegionModal(true);
   };
 
+  /** The business types to search, each limited to the chosen city when one is picked for a ticked country. */
+  const searchKeywords = () => {
+    const types = keywordsInput.split(',').map((k) => k.trim()).filter(Boolean);
+    const city = searchCity && selectedRegions.has(searchCity.country) ? searchCity.city : '';
+    return city ? types.map((t) => (/\sin\s/i.test(t) ? t : `${t} in ${city}`)) : types;
+  };
+
   const confirmAndStartWorkflow = async () => {
     if (selectedRegions.size === 0) return;
     setShowRegionModal(false);
@@ -423,7 +435,7 @@ export default function Home() {
     setTriggerLoading(true);
     setWorkflowStartedAt(Date.now());
     setElapsedSeconds(0);
-    const keywords = keywordsInput.split(',').map(k => k.trim()).filter(Boolean);
+    const keywords = searchKeywords();
     const countries = Array.from(selectedRegions);
     const services = Array.from(selectedServices);
 
@@ -448,7 +460,7 @@ export default function Home() {
     setTriggerLoading(true);
     setWorkflowStartedAt(Date.now());
     setElapsedSeconds(0);
-    const keywords = keywordsInput.split(',').map(k => k.trim()).filter(Boolean);
+    const keywords = searchKeywords();
     const countries = Array.from(selectedRegions);
     setScraperError(null);
     await sendAction('restart', {
@@ -500,7 +512,7 @@ export default function Home() {
     : scraper.status === 'completed' ? (scraper.message || 'Open My leads to research them and write emails.')
     : scraper.status === 'quota_exceeded' ? 'Add credits to your Serper account, then start the search again.'
     : scraper.status === 'failed' ? (scraperError || 'Open the activity log below to see what went wrong.')
-    : `Next search: ${keywordsInput || 'no business types yet'}${regionNames.length ? `, in ${regionNames.join(', ')}` : ''}.`;
+    : `Next search: ${keywordsInput || 'no business types yet'}${searchCity && selectedRegions.has(searchCity.country) ? `, in ${searchCity.city}, ${searchCity.country}` : regionNames.length ? `, in ${regionNames.join(', ')}` : ''}.`;
 
   const keyNumbers = [
     { label: 'Businesses found', value: scraper.businessesDiscovered ?? 0 },
@@ -867,7 +879,28 @@ export default function Home() {
                   placeholder="Dentist, Plumber"
                   className="mt-1.5 w-full rounded-[5px] border border-[#C5CAD3] px-3 py-2.5 text-[15px] outline-none focus:border-[#23408F]"
                 />
-                <p className="mt-1.5 text-[13px] text-[#5E6573]">Separate with commas. For one city, write it out, for example &ldquo;dentist in Leeds&rdquo;.</p>
+                <p className="mt-1.5 text-[13px] text-[#5E6573]">Type your own, separated by commas, or pick from the ideas below.</p>
+                <KeywordPicker
+                  value={keywordsInput}
+                  onChange={setKeywordsInput}
+                  countries={selectedRegions}
+                  city={searchCity && selectedRegions.has(searchCity.country) ? searchCity.city : ''}
+                  onCity={(city, country) => {
+                    // A city belongs to one country: search only there, and restore the others when it is cleared.
+                    if (city && country) {
+                      if (!searchCity) regionsBeforeCity.current = new Set(selectedRegions);
+                      setSearchCity({ city, country });
+                      setSelectedRegions(new Set([country]));
+                    } else {
+                      setSearchCity(null);
+                      if (regionsBeforeCity.current) setSelectedRegions(regionsBeforeCity.current);
+                      regionsBeforeCity.current = null;
+                    }
+                  }}
+                  onSuggestServices={(keys) => setSelectedServices(new Set(keys))}
+                  servicesChosen={selectedServices.size}
+                  serviceLabel={(key) => SERVICES.find((x) => x.key === key)?.label || key}
+                />
               </div>
 
               <fieldset>
