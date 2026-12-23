@@ -55,6 +55,8 @@ export interface Campaign {
   write_failed?: number;
   send_todo?: number;
   ai_completed: number;
+  /** Leads without an email: never analysed. */
+  ai_skipped?: number;
   emails_generated: number;
   emails_sent: number;
   emails_blocked: number;
@@ -855,8 +857,11 @@ export function CollectedData() {
                 <div className="p-3 bg-zinc-950/60 border border-zinc-800/60 rounded-xl">
                   <span className="text-[10px] text-zinc-500 uppercase font-bold tracking-wider block">AI Analyzed</span>
                   <span className="text-xl font-black text-violet-400 mt-0.5 block">
-                    {c.ai_completed} <span className="text-[10px] text-zinc-500">/ {c.total_leads}</span>
+                    {c.ai_completed} <span className="text-[10px] text-zinc-500">/ {c.valid_emails}</span>
                   </span>
+                  {(c.ai_skipped ?? 0) > 0 && (
+                    <span className="mt-0.5 block text-[11px] text-zinc-500">{c.ai_skipped} skipped, no email</span>
+                  )}
                 </div>
                 <div className="p-3 bg-zinc-950/60 border border-zinc-800/60 rounded-xl">
                   <span className="text-[10px] text-zinc-500 uppercase font-bold tracking-wider block">Emails Ready</span>
