@@ -1,4 +1,4 @@
-import { Semaphore, containerMemoryUse } from './memoryGuard';
+import { Semaphore, containerMemoryUse, memoryLimitBytes } from './memoryGuard';
 import { notify } from './pushService';
 import { chromium, Browser, BrowserContext, Page } from 'playwright';
 import dns from 'node:dns/promises';
@@ -207,12 +207,19 @@ const COUNTRY_GEO: Record<string, string> = {
 // throughput can be tuned per environment without a code change.
 // Browser tabs are the memory-heavy part of a search (a 512 MB server ran out on long runs),
 // so only a few are open at once; plain page downloads still run in parallel.
-const BROWSER_PAGES = Math.min(4, Math.max(1, Number(process.env.SCRAPER_BROWSER_PAGES) || 2));
+// On a small server (512 MB, where Node alone uses about 200 MB) only one tab at a time.
+const SMALL_SERVER = (() => {
+  const limit = memoryLimitBytes();
+  return limit > 0 && limit <= 768 * 1024 * 1024;
+})();
+const BROWSER_PAGES = Math.min(4, Math.max(1, Number(process.env.SCRAPER_BROWSER_PAGES) || (SMALL_SERVER ? 1 : 2)));
 const browserPages = new Semaphore(BROWSER_PAGES);
 /** The browser is restarted after this many pages, because Chromium's memory only grows. */
-const BROWSER_RECYCLE_PAGES = Math.max(10, Number(process.env.SCRAPER_BROWSER_RECYCLE_PAGES) || 40);
+const BROWSER_RECYCLE_PAGES = Math.max(10, Number(process.env.SCRAPER_BROWSER_RECYCLE_PAGES) || (SMALL_SERVER ? 20 : 40));
 /** Above this share of the server's memory, pages are read without the browser. */
-const MEMORY_HIGH = 0.8;
+const MEMORY_HIGH = 0.65;
+/** Above this share the browser is closed at once, even mid-page, before the server is killed. */
+const MEMORY_CRITICAL = 0.85;
 const CRAWL_CONCURRENCY = Math.min(8, Math.max(1, Number(process.env.SCRAPER_CRAWL_CONCURRENCY) || 4));
 
 /**
@@ -1025,6 +1032,17 @@ function createBrowserSource(emitLog: (msg: string) => void) {
     return use !== null && use > MEMORY_HIGH;
   };
 
+  // Checked every 2 seconds while the browser is open: memory can climb fast in the middle of a page.
+  const watchdog = setInterval(() => {
+    if (!browser) return;
+    const use = containerMemoryUse();
+    if (use !== null && use > MEMORY_CRITICAL) {
+      emitLog(`[LeadDiscovery] Server memory at ${Math.round(use * 100)}%: closing the browser to keep the search running.`);
+      void closeBrowser();
+    }
+  }, 2000);
+  watchdog.unref?.();
+
   /** Closes the browser so the next page starts a fresh one. */
   const closeBrowser = async () => {
     const old = browser;
@@ -1048,6 +1066,7 @@ function createBrowserSource(emitLog: (msg: string) => void) {
       return (started ??= start());
     },
     close: async () => {
+      clearInterval(watchdog);
       await started?.catch(() => null);
       if (browser) await browser.close().catch(() => undefined);
     },

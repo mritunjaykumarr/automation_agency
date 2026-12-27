@@ -19,6 +19,7 @@ import { KeywordPicker } from '../components/KeywordPicker';
 import { PhoneTabBar } from '../components/PhoneTabBar';
 import { currentSubscription, playTone } from '../lib/notifications';
 import { AppSplash } from '../components/AppSplash';
+import { NotifyPrompt } from '../components/NotifyPrompt';
 import { NoAccess } from '../components/NoAccess';
 import { SenderPrompt } from '../components/SenderSettings';
 import { WarmupTab } from '../components/WarmupTab';
@@ -556,16 +557,21 @@ export default function Home() {
     : scraper.status === 'failed' ? (scraperError || 'Open the activity log below to see what went wrong.')
     : `Next search: ${keywordsInput || 'no business types yet'}${searchCity && selectedRegions.has(searchCity.country) ? `, in ${searchCity.city}, ${searchCity.country}` : regionNames.length ? `, in ${regionNames.join(', ')}` : ''}.`;
 
-  const keyNumbers = [
+  // A business often lists several addresses; each lead gets the best one, so these two numbers differ.
+  const keyNumbers: { label: string; value: number; note?: string }[] = [
     { label: 'Businesses found', value: scraper.businessesDiscovered ?? 0 },
     { label: 'Websites checked', value: scraper.websitesCrawled ?? 0 },
-    { label: 'Emails found', value: emailsFound ?? 0 },
+    {
+      label: 'Leads with email',
+      value: scraper.businessesWithEmail ?? 0,
+      note: emailsFound ? `${emailsFound} ${emailsFound === 1 ? 'address' : 'addresses'} found, best one kept per business` : undefined,
+    },
     { label: 'Leads saved', value: scraper.finalBusinessLeads ?? 0 },
   ];
   const moreNumbers: [string, number][] = [
     ['Google results', scraper.searchResultsFound ?? 0],
     ['Pages read', scraper.pagesCrawled ?? 0],
-    ['Leads with an email', scraper.businessesWithEmail ?? 0],
+    ['Email addresses found', emailsFound ?? 0],
     ['Leads without an email', scraper.businessesWithoutEmail ?? 0],
     ['Phone numbers found', scraper.phoneNumbersFound ?? 0],
     ['Leads you can contact', scraper.contactableLeads ?? 0],
@@ -758,6 +764,7 @@ export default function Home() {
                       <div key={n.label} className={`px-5 py-4 sm:px-6 ${i % 2 === 1 ? 'border-l border-[#DDE0E6]' : ''} ${i >= 2 ? 'border-t border-[#DDE0E6] sm:border-t-0' : ''} ${i === 2 ? 'sm:border-l' : ''}`}>
                         <dt className="text-[13px] text-[#5E6573]">{n.label}</dt>
                         <dd className="mt-0.5 text-[26px] font-semibold leading-none">{n.value}</dd>
+                        {n.note && <dd className="mt-1.5 text-[12px] leading-snug text-[#5E6573]">{n.note}</dd>}
                       </div>
                     ))}
                   </dl>
@@ -896,7 +903,10 @@ export default function Home() {
             ) : activeTab === 'leads' ? (
               <MyLeads onStart={openNewSearch} />
             ) : activeTab === 'campaigns' ? (
-              <CollectedData />
+              <>
+                <NotifyPrompt />
+                <CollectedData />
+              </>
             ) : activeTab === 'analytics' ? (
               <Analytics onStart={openNewSearch} />
             ) : activeTab === 'warmup' ? (
