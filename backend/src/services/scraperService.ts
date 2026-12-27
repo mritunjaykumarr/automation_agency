@@ -1,3 +1,4 @@
+import { Semaphore, containerMemoryUse } from './memoryGuard';
 import { chromium, Browser, BrowserContext, Page } from 'playwright';
 import dns from 'node:dns/promises';
 import net from 'node:net';
@@ -203,6 +204,14 @@ const COUNTRY_GEO: Record<string, string> = {
 
 // How many websites to crawl in parallel within a single query. Configurable so
 // throughput can be tuned per environment without a code change.
+// Browser tabs are the memory-heavy part of a search (a 512 MB server ran out on long runs),
+// so only a few are open at once; plain page downloads still run in parallel.
+const BROWSER_PAGES = Math.min(4, Math.max(1, Number(process.env.SCRAPER_BROWSER_PAGES) || 2));
+const browserPages = new Semaphore(BROWSER_PAGES);
+/** The browser is restarted after this many pages, because Chromium's memory only grows. */
+const BROWSER_RECYCLE_PAGES = Math.max(10, Number(process.env.SCRAPER_BROWSER_RECYCLE_PAGES) || 40);
+/** Above this share of the server's memory, pages are read without the browser. */
+const MEMORY_HIGH = 0.8;
 const CRAWL_CONCURRENCY = Math.min(8, Math.max(1, Number(process.env.SCRAPER_CRAWL_CONCURRENCY) || 4));
 
 /**
@@ -479,6 +488,15 @@ async function fetchPageSignals(
   }
 
   // 2) Headless-browser fallback for client-rendered sites / challenge pages.
+  return browserPages.run(() => readWithBrowser(getContext, url, httpResult, emitLog));
+}
+
+async function readWithBrowser(
+  getContext: BrowserSource,
+  url: string,
+  httpResult: { signals: PageSignals; finalUrl: string } | null,
+  emitLog: (msg: string) => void,
+): Promise<{ signals: PageSignals; finalUrl: string } | null> {
   const context = await getContext();
   if (!context) return httpResult;
   let page: Page | null = null;
@@ -959,20 +977,38 @@ export interface ScraperOptions {
 function createBrowserSource(emitLog: (msg: string) => void) {
   let browser: Browser | null = null;
   let started: Promise<BrowserContext | null> | null = null;
+  let pagesOpened = 0;
+  let pagesOpen = 0;
+  let memoryWarned = false;
 
   const start = async (): Promise<BrowserContext | null> => {
     try {
       const proxy = new EnvironmentProxyProvider().getProxyConfig();
       browser = await chromium.launch({
         headless: process.env.SCRAPER_HEADLESS !== 'false',
-        args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-background-networking', '--disable-extensions'],
+        args: [
+          '--no-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-background-networking',
+          '--disable-extensions',
+          '--disable-gpu',
+          // One renderer per site (and per embedded frame) costs far more memory than this job needs.
+          '--disable-features=site-per-process,IsolateOrigins,Translate,BackForwardCache',
+          '--renderer-process-limit=2',
+          '--js-flags=--max-old-space-size=128',
+        ],
         ...(proxy ? { proxy } : {}),
       });
       const context = await browser.newContext({ userAgent: USER_AGENT, viewport: { width: 1366, height: 768 }, locale: 'en-US' });
+      context.on('page', (page) => {
+        pagesOpened++;
+        pagesOpen++;
+        page.on('close', () => pagesOpen--);
+      });
       await context.route('**/*', async (route) => {
         const request = route.request();
-        // Only text is needed, so skipping heavy files makes pages load faster.
-        if (['image', 'media', 'font'].includes(request.resourceType())) return route.abort();
+        // Only text is needed, so skipping heavy files makes pages load faster and use less memory.
+        if (['image', 'media', 'font', 'stylesheet'].includes(request.resourceType())) return route.abort();
         if (/^https?:/i.test(request.url()) && !(await isSafeRemoteUrl(request.url()))) return route.abort('blockedbyclient');
         return route.continue();
       });
@@ -983,10 +1019,35 @@ function createBrowserSource(emitLog: (msg: string) => void) {
     }
   };
 
+  const memoryHigh = () => {
+    const use = containerMemoryUse();
+    return use !== null && use > MEMORY_HIGH;
+  };
+
+  /** Closes the browser so the next page starts a fresh one. */
+  const closeBrowser = async () => {
+    const old = browser;
+    browser = null;
+    started = null;
+    pagesOpened = 0;
+    await old?.close().catch(() => undefined);
+  };
+
   return {
-    get: () => (started ??= start()),
+    get: async (): Promise<BrowserContext | null> => {
+      if (memoryHigh()) {
+        if (!memoryWarned) emitLog('[LeadDiscovery] The server is low on memory, so websites are read without the browser for now.');
+        memoryWarned = true;
+        if (browser && pagesOpen === 0) await closeBrowser();
+        return null;
+      }
+      memoryWarned = false;
+      if (browser && pagesOpen === 0 && pagesOpened >= BROWSER_RECYCLE_PAGES) await closeBrowser();
+      // A failed start stays null, so a missing browser is not retried for every page.
+      return (started ??= start());
+    },
     close: async () => {
-      await started;
+      await started?.catch(() => null);
       if (browser) await browser.close().catch(() => undefined);
     },
   };
@@ -1168,9 +1229,9 @@ export async function runAdvancedScraper(
       // Stopped by the user: keep the leads, never continue to AI or email.
       finish('idle', `Stopped. ${summary}.`);
     } else if (p.status === 'quota_exceeded') {
-      finish('quota_exceeded', `Search stopped: ${p.message}. Check SERPER_API_KEY and your credits at serper.dev. ${summary}.`);
+      finish('quota_exceeded', `Search stopped: ${p.message}. Add another Serper key in Settings, or check your credits at serper.dev. ${summary}.`);
     } else if (p.queriesAttempted > 0 && p.queriesWithResults === 0) {
-      finish('failed', `No search results were returned. ${p.message || 'Check SERPER_API_KEY and your keywords'}.`);
+      finish('failed', `No search results were returned. ${p.message || 'Check your Serper keys in Settings and your keywords'}.`);
     } else if (p.finalBusinessLeads === 0 && p.leadSaveErrors > 0) {
       finish('failed', 'Leads were found but could not be saved. Run supabase/setup.sql in Supabase, then try again.');
     } else {

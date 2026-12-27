@@ -16,6 +16,7 @@ import { TestModeTab } from '../components/TestModeTab';
 import { LandingPage } from '../components/LandingPage';
 import { InstallAppButton } from '../components/AppInstall';
 import { KeywordPicker } from '../components/KeywordPicker';
+import { PhoneTabBar } from '../components/PhoneTabBar';
 import { NoAccess } from '../components/NoAccess';
 import { SenderPrompt } from '../components/SenderSettings';
 import { WarmupTab } from '../components/WarmupTab';
@@ -609,28 +610,39 @@ export default function Home() {
         </aside>
 
         <main className="min-w-0 flex-1">
-          {/* Small screens: the same pages as a scrolling row */}
-          <div className="flex items-center justify-between border-b border-[#DDE0E6] bg-[#fff] px-4 py-3 md:hidden">
-            <span className="text-[15px] font-semibold">The Dev Scales</span>
-            <span className="flex items-center gap-4">
-              <InstallAppButton />
-              <button type="button" onClick={logout} className="inline-flex items-center gap-1.5 text-[13px] text-[#5E6573]"><LogOut className="h-3.5 w-3.5" /> Sign out</button>
+          <PhoneTabBar
+            main={NAV_MAIN}
+            more={NAV_MORE}
+            active={activeTab}
+            onPick={setActiveTab}
+            email={user?.email}
+            name={username}
+            onLogout={logout}
+            searchPercent={isActive ? scraper.progressPercent : null}
+          />
+          {/* Phones: a slim top bar here and a tab bar at the bottom, like an app */}
+          <div className="sticky top-0 z-30 flex items-center justify-between border-b border-[#DDE0E6] bg-[#fff] px-4 py-2.5 md:hidden">
+            <span className="flex min-w-0 items-center gap-2.5">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[5px] bg-[#23408F] text-[13px] font-bold text-[#fff]">D</span>
+              <span className="truncate text-[15px] font-semibold">{page.label}</span>
             </span>
+            {isActive && activeTab !== 'scraper' ? (
+              <button type="button" onClick={() => setActiveTab('scraper')} className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-semibold text-[#23408F]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" /> {scraper.progressPercent}%
+              </button>
+            ) : (
+              <InstallAppButton />
+            )}
           </div>
-          <nav className="flex gap-1 overflow-x-auto border-b border-[#DDE0E6] bg-[#fff] px-3 py-2 md:hidden" aria-label="Main">
-            {[...NAV_MAIN, ...NAV_MORE].map((item) => (
-              <button key={item.tab} type="button" onClick={() => setActiveTab(item.tab)} className={`shrink-0 rounded-[5px] px-3 py-1.5 text-[14px] ${activeTab === item.tab ? 'bg-[#E8EDF8] font-semibold text-[#1B3272]' : 'text-[#363C47]'}`}>{item.label}</button>
-            ))}
-          </nav>
 
-          <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-5 px-4 py-7 sm:px-8">
+          <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-5 px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-5 sm:px-8 md:py-7">
             <header className="flex flex-wrap items-end justify-between gap-4">
               <div>
-                <h1 className="text-[26px] font-semibold leading-tight tracking-[-0.01em]">{page.label}</h1>
-                <p className="mt-1 text-[14px] text-[#5E6573]">{page.help}</p>
+                <h1 className="hidden text-[26px] font-semibold leading-tight tracking-[-0.01em] md:block">{page.label}</h1>
+                <p className="text-[14px] text-[#5E6573] md:mt-1">{page.help}</p>
               </div>
               {activeTab !== 'scraper' && isActive && (
-                <button type="button" onClick={() => setActiveTab('scraper')} className="desk-btn-quiet">
+                <button type="button" onClick={() => setActiveTab('scraper')} className="desk-btn-quiet hidden md:inline-flex">
                   <Loader2 className="h-4 w-4 animate-spin text-[#23408F]" /> Search running, {scraper.progressPercent}%
                 </button>
               )}
@@ -774,7 +786,7 @@ export default function Home() {
                       </button>
                     ))}
                   </div>
-                  <div className="overflow-x-auto">
+                  <div className="relative overflow-x-auto">
                     <table className="w-full min-w-[760px] text-left text-[14px]">
                       <thead className="text-[13px] text-[#5E6573]">
                         <tr className="border-b border-[#DDE0E6]">

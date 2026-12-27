@@ -297,7 +297,7 @@ export function MyLeads({ onStart }: { onStart: () => void }) {
       {notice && <p role="status" className="border-b border-emerald-900/40 bg-emerald-950/40 px-6 py-3 text-xs text-emerald-200">{notice}</p>}
       {error && <p role="alert" className="border-b border-red-900/40 bg-red-950/40 px-6 py-3 text-xs text-red-300">{error}</p>}
 
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table className="w-full min-w-[1020px] text-left text-xs">
           <thead className="border-b border-zinc-800/70 bg-zinc-950/60 text-zinc-400">
             <tr>

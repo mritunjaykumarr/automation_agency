@@ -195,7 +195,7 @@ export function WarmupTab() {
           <h2 className="text-[17px] font-semibold">Where your warm-up emails landed</h2>
           <p className="mt-0.5 text-[13.5px] text-[#5E6573]">This doubles as a daily inbox test for your address. Aim for most emails landing in the inbox before you raise your cold-email limit.</p>
         </div>
-        <div className="mt-4 overflow-x-auto">
+        <div className="relative mt-4 overflow-x-auto">
           <table className="w-full min-w-[620px] text-left text-[14px]">
             <thead className="text-[13px] text-[#5E6573]">
               <tr className="border-b border-[#DDE0E6]">

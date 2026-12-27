@@ -214,7 +214,7 @@ export function SenderPicker({ compact = false, onSaved }: { compact?: boolean; 
             </p>
           )}
 
-          <div className={`mt-4 grid gap-4 ${compact ? '' : 'sm:grid-cols-2'}`}>
+          <div className={`mt-4 grid grid-cols-1 gap-4 [&>*]:min-w-0 ${compact ? "" : "sm:grid-cols-2"}`}>
             <div className="block">
               <span className="text-[13px] font-semibold">From address</span>
               <AddressPicker addresses={verified} counts={info.counts ?? {}} value={fromValue} onChange={setFrom} />
