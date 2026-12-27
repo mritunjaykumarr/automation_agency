@@ -1,6 +1,6 @@
 // The Dev Scales service worker: lets the app be installed and shows a page
 // when there is no connection. Data always comes live from the server.
-const CACHE = 'devscales-shell-v2';
+const CACHE = 'devscales-shell-v3';
 const OFFLINE = '/offline.html';
 
 self.addEventListener('install', (event) => {
@@ -36,15 +36,16 @@ self.addEventListener('push', (event) => {
     (async () => {
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       const open = windows.find((w) => w.visibilityState === 'visible');
-      if (open) open.postMessage({ type: 'play-tone', title, body: data.body || '' });
+      // Progress updates ("quiet") replace the last one without sound; the end of a step plays the tone.
+      if (open && !data.quiet) open.postMessage({ type: 'play-tone', title, body: data.body || '' });
       await self.registration.showNotification(title, {
         body: data.body || '',
         icon: '/icons/icon-192.png',
         badge: '/icons/badge-96.png',
         tag: data.tag || undefined,
-        renotify: Boolean(data.tag),
-        vibrate: [180, 80, 180],
-        silent: Boolean(open),
+        renotify: Boolean(data.tag) && !data.quiet,
+        ...(data.quiet ? {} : { vibrate: [180, 80, 180] }),
+        silent: Boolean(open) || Boolean(data.quiet),
         data: { url: data.url || '/?source=notification' },
       });
     })(),
@@ -61,6 +62,9 @@ self.addEventListener('notificationclick', (event) => {
       const same = windows.find((w) => new URL(w.url).origin === self.location.origin);
       if (same) {
         await same.focus();
+        // Opens the page the notification is about, such as Campaigns.
+        const tab = new URL(url).searchParams.get('tab');
+        if (tab) same.postMessage({ type: 'open-tab', tab });
         return;
       }
       await self.clients.openWindow(url);

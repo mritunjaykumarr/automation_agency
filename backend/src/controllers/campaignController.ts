@@ -1,3 +1,4 @@
+import { currentProgress } from '../services/progressBoard';
 import { getSendWindow, setSendWindow } from '../services/sendWindow';
 import { Request, Response } from 'express';
 import { isAIStageActive, needsAnalysis, needsWriting, runAIAnalysisForCampaign, runEmailGenerationForCampaign } from '../workers/aiWorker';
@@ -24,6 +25,8 @@ export const getCampaigns = async (req: Request, res: Response) => {
       ...c,
       automation_mode: pipelineOrchestrator.getCampaignMode(c.id, userId),
       active_stage_state: pipelineOrchestrator.getStageState(c.id),
+      // What the card showed before the page was left: the step running now, or one that just ended.
+      live_progress: currentProgress(c.id),
     }));
     res.json(enriched);
   } catch (error: any) {
@@ -51,6 +54,7 @@ export const getCampaignById = async (req: Request, res: Response) => {
       ...campaign,
       automation_mode: pipelineOrchestrator.getCampaignMode(campaign.id, userId),
       active_stage_state: pipelineOrchestrator.getStageState(campaign.id),
+      live_progress: currentProgress(campaign.id),
     });
   } catch (error: any) {
     res.status(500).json({ error: error.message });

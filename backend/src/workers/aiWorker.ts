@@ -1,3 +1,4 @@
+import { reportProgress } from '../services/progressBoard';
 import { AiLimitError, AiModelsError, aiLimitMessage, explainAiError } from '../services/aiEngine';
 import { chromium, Browser, BrowserContext } from 'playwright';
 import {
@@ -127,7 +128,7 @@ export async function runAIAnalysisForCampaign(campaignId: string, userId: strin
 
     if (!pendingLeads || pendingLeads.length === 0) {
       logger.info(`[AIWorker] No pending leads for AI Analysis in campaign ${campaignId}`);
-      io.to(userId).emit('campaign:progress', {
+      reportProgress(userId, {
         campaignId,
         stage: 'AI Analysis',
         status: 'Completed',
@@ -381,7 +382,7 @@ export async function runEmailGenerationForCampaign(
 
     if (!pendingLeads || pendingLeads.length === 0) {
       logger.info(`[AIWorker] No pending leads for Email Generation in campaign ${campaignId}`);
-      io.to(userId).emit('campaign:progress', {
+      reportProgress(userId, {
         campaignId,
         stage: 'Email Generation',
         status: 'Completed',
@@ -398,7 +399,7 @@ export async function runEmailGenerationForCampaign(
     let limit: AiLimitError | null = null;
 
     logger.info(`[AIWorker] Starting Email Generation for ${pendingLeads.length} leads in campaign ${campaignId}`);
-    io.to(userId).emit('campaign:progress', {
+    reportProgress(userId, {
       campaignId,
       stage: 'Email Generation',
       status: 'Running',
@@ -466,7 +467,7 @@ export async function runEmailGenerationForCampaign(
         ]);
 
         completedCount++;
-        io.to(userId).emit('campaign:progress', {
+        reportProgress(userId, {
           campaignId,
           stage: 'Email Generation',
           status: 'Running',
@@ -500,7 +501,7 @@ export async function runEmailGenerationForCampaign(
 
     if (!control.isStopped && !control.isPaused) {
       logger.info(`[AIWorker] Email Generation completed successfully for campaign ${campaignId}`);
-      io.to(userId).emit('campaign:progress', {
+      reportProgress(userId, {
         campaignId,
         stage: 'Email Generation',
         status: 'Completed',

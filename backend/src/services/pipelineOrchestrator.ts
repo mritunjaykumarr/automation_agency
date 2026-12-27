@@ -1,4 +1,4 @@
-import { notify } from './pushService';
+import { reportProgress } from './progressBoard';
 import { io } from '../index';
 import { logger } from '../utils/logger';
 import { runAIAnalysisForCampaign, runEmailGenerationForCampaign, stopAIStage } from '../workers/aiWorker';
@@ -186,18 +186,8 @@ class PipelineOrchestrator {
       updatedAt: new Date().toISOString(),
     };
     this.stageStates.set(campaignId, state);
-    io.to(userId).emit('campaign:progress', state);
-
-    // A phone notification when a step needs the person or has finished writing.
-    if (previous?.status !== status || previous?.stage !== stage) {
-      if (status === 'completed' && stage === 'Email Generation') {
-        notify(userId, { title: 'Emails written', body: `${completed} ${completed === 1 ? 'email is' : 'emails are'} written. Some may need your review before they go out.`, tag: `written-${campaignId}` });
-      } else if (status === 'paused' && reason && /limit/i.test(reason)) {
-        notify(userId, { title: 'AI paused', body: reason.slice(0, 160), tag: 'ai-limit' });
-      } else if (status === 'failed' && reason) {
-        notify(userId, { title: `${stage} stopped`, body: reason.slice(0, 160), tag: `failed-${campaignId}` });
-      }
-    }
+    // Reaches open pages, is kept for pages opened later, and updates the phone's progress notification.
+    reportProgress(userId, state);
   }
 
   // ==========================================
@@ -295,7 +285,6 @@ class PipelineOrchestrator {
   public onEmailSendingLimitHit(userId: string, campaignId: string, reason: string, sent: number, remaining: number) {
     logger.warn(`[PipelineOrchestrator] Email sending paused for ${campaignId}: ${reason}`);
     this.updateStageState(userId, campaignId, 'Email Campaign', 'blocked_limit', sent + remaining, sent, 0, remaining, reason);
-    notify(userId, { title: 'Daily sending limit reached', body: remaining ? `${remaining} more ${remaining === 1 ? 'email waits' : 'emails wait'} for tomorrow.` : 'Sending is paused until tomorrow.', tag: 'limit' });
     io.to(userId).emit('email:limit_reached', {
       campaignId,
       status: 'Paused',

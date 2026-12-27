@@ -15,6 +15,8 @@ export interface PushMessage {
   url?: string;
   /** Notifications with the same tag replace each other instead of piling up. */
   tag?: string;
+  /** Progress updates: replace the old one without sound or vibration. */
+  quiet?: boolean;
 }
 
 type Keys = { publicKey: string; privateKey: string };
@@ -77,7 +79,7 @@ export async function sendPush(userId: string, message: PushMessage): Promise<nu
     await Promise.all(
       subs.map(async (s: any) => {
         try {
-          await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload, { TTL: 24 * 3600, urgency: 'high', topic: message.tag?.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || undefined });
+          await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload, { TTL: 24 * 3600, urgency: message.quiet ? 'normal' : 'high', topic: message.tag?.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || undefined });
           sent++;
         } catch (err: any) {
           // The phone removed the app or turned notifications off: forget that address.

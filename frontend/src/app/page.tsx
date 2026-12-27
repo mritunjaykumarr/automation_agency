@@ -123,6 +123,22 @@ export default function Home() {
   const [triggerLoading, setTriggerLoading] = useState(false);
   const [scraperError, setScraperError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>('scraper');
+  // A notification can open a page: from the address (?tab=campaigns) or a message from the service worker.
+  useEffect(() => {
+    const pages: Tab[] = ['scraper', 'leads', 'campaigns', 'analytics', 'warmup', 'settings', 'test-mode'];
+    const open = (tab: string | null) => {
+      if (tab && (pages as string[]).includes(tab)) setActiveTab(tab as Tab);
+    };
+    const timer = window.setTimeout(() => open(new URLSearchParams(window.location.search).get('tab')), 0);
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'open-tab') open(event.data.tab);
+    };
+    navigator.serviceWorker?.addEventListener('message', onMessage);
+    return () => {
+      window.clearTimeout(timer);
+      navigator.serviceWorker?.removeEventListener('message', onMessage);
+    };
+  }, []);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [showRegionModal, setShowRegionModal] = useState(false);
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set(['United Kingdom', 'United States', 'Canada']));

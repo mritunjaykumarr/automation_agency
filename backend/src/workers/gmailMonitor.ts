@@ -1,3 +1,4 @@
+import { reportProgress } from '../services/progressBoard';
 import { filterAllowedUserIds } from '../services/accessList';
 import { google } from 'googleapis';
 import { getAuthenticatedClient } from '../services/googleAuth';
@@ -361,7 +362,7 @@ export class GmailMonitor {
       void this.sendFollowups(campaignId, userId, planned)
         .catch((err: any) => {
           logger.error(`[GmailMonitor] Follow-ups stopped for campaign ${campaignId}: ${err.message}`);
-          io.to(userId).emit('campaign:progress', {
+          reportProgress(userId, {
             campaignId,
             stage: 'Follow-ups',
             status: 'Failed',
@@ -385,7 +386,7 @@ export class GmailMonitor {
     const tenant = await getTenantProfile(userId);
     const provider = new GmailProvider();
     const emit = (status: string, completed: number) =>
-      io.to(userId).emit('campaign:progress', { campaignId, stage: 'Follow-ups', status, total: leads.length, completed });
+      reportProgress(userId, { campaignId, stage: 'Follow-ups', status, total: leads.length, completed });
     let sent = 0;
 
     for (const [index, lead] of leads.entries()) {
