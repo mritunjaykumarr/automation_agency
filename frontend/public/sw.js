@@ -1,10 +1,10 @@
 // The Dev Scales service worker: lets the app be installed and shows a page
 // when there is no connection. Data always comes live from the server.
-const CACHE = 'devscales-shell-v1';
+const CACHE = 'devscales-shell-v2';
 const OFFLINE = '/offline.html';
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll([OFFLINE, '/icons/icon-192.png'])));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll([OFFLINE, '/icons/icon-192.png', '/icons/badge-96.png', '/sounds/notify.mp3'])));
   self.skipWaiting();
 });
 
@@ -18,4 +18,52 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.mode !== 'navigate') return;
   event.respondWith(fetch(event.request).catch(() => caches.match(OFFLINE)));
+});
+
+// ---------------------------------------------------------------------------
+// Phone notifications. The server sends {title, body, url, tag}.
+// When the app is open in front, the notification is silent and the app
+// plays its own tone instead, so the sound never plays twice.
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { body: event.data ? event.data.text() : '' };
+  }
+  const title = data.title || 'The Dev Scales';
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const open = windows.find((w) => w.visibilityState === 'visible');
+      if (open) open.postMessage({ type: 'play-tone', title, body: data.body || '' });
+      await self.registration.showNotification(title, {
+        body: data.body || '',
+        icon: '/icons/icon-192.png',
+        badge: '/icons/badge-96.png',
+        tag: data.tag || undefined,
+        renotify: Boolean(data.tag),
+        vibrate: [180, 80, 180],
+        silent: Boolean(open),
+        data: { url: data.url || '/?source=notification' },
+      });
+    })(),
+  );
+});
+
+// Tapping a notification opens the app (or brings it to the front).
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin).href;
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const same = windows.find((w) => new URL(w.url).origin === self.location.origin);
+      if (same) {
+        await same.focus();
+        return;
+      }
+      await self.clients.openWindow(url);
+    })(),
+  );
 });

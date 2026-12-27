@@ -238,3 +238,28 @@ END $$;
 
 -- Tell the Supabase API about the new columns straight away.
 NOTIFY pgrst, 'reload schema';
+
+-- ---------------------------------------------------------------------------
+-- Phone notifications (Web Push)
+-- One row per phone or browser that turned notifications on.
+CREATE TABLE IF NOT EXISTS public.push_subscriptions (
+    endpoint TEXT PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx ON public.push_subscriptions (user_id);
+ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.push_subscriptions FROM anon, authenticated;
+
+-- Server-only values the app makes itself (the push keys). Only the service role can read them.
+CREATE TABLE IF NOT EXISTS public.app_secrets (
+    name TEXT PRIMARY KEY,
+    value JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE public.app_secrets ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.app_secrets FROM anon, authenticated;

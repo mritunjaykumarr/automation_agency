@@ -39,14 +39,14 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
 const setupSql = fs.readFileSync(path.join(__dirname, '../../../supabase/setup.sql'), 'utf8');
 const columns: Record<string, Set<string>> = {};
 for (const [, table, body] of setupSql.matchAll(/CREATE TABLE IF NOT EXISTS public\.(\w+) \(([\s\S]*?)\n\);/g)) {
-  columns[table!] = new Set([...body!.matchAll(/^\s{4}([a-z_]+)\s/gm)].map((m) => m[1]!));
+  columns[table!] = new Set([...body!.matchAll(/^\s{4}([a-z0-9_]+)\s/gm)].map((m) => m[1]!));
 }
 for (const [, table, body] of setupSql.matchAll(/ALTER TABLE public\.(\w+)\n([\s\S]*?);/g)) {
   for (const [, name] of body!.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)) columns[table!]!.add(name!);
 }
 
 // Send windows are off here so emails go out whatever the time; one step below turns them on.
-const db: Record<string, Row[]> = { leads: [], raw_email_records: [], user_tokens: [], user_settings: [{ user_id: 'u1', settings: { sendWindow: { enabled: false } } }], user_profiles: [], allowed_users: [], sender_usage: [], warmup_messages: [] };
+const db: Record<string, Row[]> = { push_subscriptions: [], app_secrets: [], leads: [], raw_email_records: [], user_tokens: [], user_settings: [{ user_id: 'u1', settings: { sendWindow: { enabled: false } } }], user_profiles: [], allowed_users: [], sender_usage: [], warmup_messages: [] };
 const missingTables = new Set<string>();
 let nextId = 1;
 
@@ -648,6 +648,18 @@ async function main() {
     assert.ok(counted.counts['owner@me.example'].sent >= 1, 'sends from the main address are counted too');
     assert.equal(counted.counts['me@pending.example'].sent, 0);
     assert.ok(counted.counts['info@toolout.example'].lastSentAt);
+    // Phone notifications: the server makes its push keys once, and phones can sign up and leave.
+    const key1: any = await (await api('/api/push/key')).json();
+    const key2: any = await (await api('/api/push/key')).json();
+    assert.ok(String(key1.publicKey).length > 60, JSON.stringify(key1));
+    assert.equal(key1.publicKey, key2.publicKey);
+    assert.equal(db.app_secrets!.length, 1);
+    const fakeSub = { endpoint: 'https://push.example/abc', keys: { p256dh: 'BOr3Mz7r6Vw8w8Xg0J9k0u6Hj9y1J0m2E1o7tU6c4N2p0q8R5s3T1v9W7x5Y3z1A9b7C5d3E1f9G7h5I3j1K', auth: 'x2Lq9V0bW8cY7dZ6eA5f' } };
+    const subscribed: any = await (await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: fakeSub }) })).json();
+    assert.equal(subscribed.devices, 1, JSON.stringify(subscribed));
+    assert.equal((await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: { endpoint: 'x' } }) })).status, 400);
+    assert.equal(((await (await api('/api/push/status')).json()) as any).devices, 1);
+    assert.equal(((await (await api('/api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint: fakeSub.endpoint }) })).json()) as any).devices, 0);
     const perCampaign: any = await (await api('/api/sender/campaigns')).json();
     await until('campaign addresses saved', async () => ((await (await api('/api/sender/campaigns')).json()) as any).campaigns.c?.['']?.sent === 1);
     assert.equal(perCampaign.campaigns.c['info@toolout.example'].sent, 1, 'the campaign shows the alias it sent from');

@@ -8,6 +8,7 @@ import { useAuthStore } from '../store/authStore';
 import { api } from '../lib/api';
 import { SetupChecklist } from './SetupChecklist';
 import { SendWindowPanel } from './SendWindowPanel';
+import { NotificationPanel } from './NotificationPanel';
 import { AiKeysPanel } from './AiKeysPanel';
 import { SerperKeysPanel } from './SerperKeysPanel';
 
@@ -72,6 +73,7 @@ export function SettingsTab({ owner = false }: { owner?: boolean }) {
       <section className="desk-panel p-6"><SenderPicker /></section>
       <SerperKeysPanel />
       <AiKeysPanel />
+      <NotificationPanel />
       <SendWindowPanel />
       {owner && <AccessManager />}
       {notice && (

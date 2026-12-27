@@ -1,3 +1,4 @@
+import { notify } from './pushService';
 import { io } from '../index';
 import { updateSheetRowColumns, getSheetLeads, isReadyToSend } from './googleSheetsService';
 import { getEmailProvider } from './email';
@@ -111,6 +112,10 @@ class DeliveryQueue {
 
   private emitProgress(userId: string, campaignId: string, status: string, extra: Record<string, unknown> = {}) {
     const state = this.getUserState(userId);
+    if (status === 'Completed' && (state.sent.get(campaignId) || 0) > 0) {
+      const n = state.sent.get(campaignId) || 0;
+      notify(userId, { title: 'Emails sent', body: `${n} ${n === 1 ? 'email' : 'emails'} went out for this campaign.`, tag: `sent-${campaignId}` });
+    }
     if (TERMINAL.has(status)) {
       state.schedule.delete(campaignId);
       void unmarkDelivery(userId, campaignId);
