@@ -9,6 +9,7 @@ import { api } from '../lib/api';
 import { SetupChecklist } from './SetupChecklist';
 import { SendWindowPanel } from './SendWindowPanel';
 import { AiKeysPanel } from './AiKeysPanel';
+import { SerperKeysPanel } from './SerperKeysPanel';
 
 type Profile = Record<'display_name' | 'title' | 'agency_name' | 'portfolio_url' | 'calendly_url' | 'email' | 'phone' | 'postal_address', string>;
 type Defaults = Partial<Omit<Profile, 'display_name'>>;
@@ -69,6 +70,7 @@ export function SettingsTab({ owner = false }: { owner?: boolean }) {
     <div className="space-y-5">
       <SetupChecklist always />
       <section className="desk-panel p-6"><SenderPicker /></section>
+      <SerperKeysPanel />
       <AiKeysPanel />
       <SendWindowPanel />
       {owner && <AccessManager />}

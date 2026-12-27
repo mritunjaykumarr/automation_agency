@@ -130,7 +130,7 @@ export function Analytics({ onStart }: { onStart: () => void }) {
       )}
 
       {campaigns && campaigns.length > 0 && (
-        <section className="overflow-x-auto rounded-2xl border border-zinc-800/80 bg-zinc-900/35">
+        <section className="relative overflow-x-auto rounded-2xl border border-zinc-800/80 bg-zinc-900/35">
           <h3 className="px-5 pt-5 text-sm font-bold text-white">Results by campaign</h3>
           <table className="mt-3 w-full min-w-[640px] text-left text-xs">
             <thead className="border-b border-zinc-800 text-zinc-400">

@@ -28,6 +28,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: "#23408F",
+  // Lets the tab bar sit above the phone's gesture bar (safe-area insets).
+  viewportFit: "cover",
 };
 
 export default function RootLayout({

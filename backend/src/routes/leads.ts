@@ -8,6 +8,7 @@ import {
   testAllAiKeys,
 } from '../services/aiEngine';
 import { saveUserSettings } from '../services/userSettingsStore';
+import { getSerperKeysSummary, getUiSerperKeys, hasSerperKey, setUiSerperKeys, testSerperKeys } from '../services/serperKeys';
 import { getSenderChoice } from '../services/senderIdentity';
 import { Router, Response } from 'express';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
@@ -212,7 +213,7 @@ router.get('/setup', handle(async (_req, res, userId) => {
   const aiKey = await aiKeyStatus();
   const checks = [
     { id: 'database', ok: leadsTable && settingsTable && emailTable && profileTable, needed: 'leads', label: 'Database is set up', fix: 'Run supabase/setup.sql in the Supabase SQL Editor.' },
-    { id: 'search', ok: isSet('SERPER_API_KEY'), needed: 'leads', label: 'Search key added', fix: 'Set SERPER_API_KEY in backend/.env (serper.dev).' },
+    { id: 'search', ok: hasSerperKey(), needed: 'leads', label: 'Search key added', fix: 'Add a Serper key in Settings, or set SERPER_API_KEY on the server (serper.dev).' },
     { id: 'google', ok: Boolean(google.data?.google_refresh_token), needed: 'emails', label: 'Google account connected', fix: 'Sign out, then sign in with Google and allow Gmail and Sheets.' },
     {
       id: 'ai',
@@ -257,6 +258,24 @@ router.put('/ai-keys', handle(async (req, res, userId) => {
 router.post('/ai-keys/test', handle(async (_req, res) => {
   const summary = await testAllAiKeys();
   res.json({ summary });
+}) as any);
+
+// ---- Serper search keys (several keys; the next is used when one runs out of credits) ----
+router.get('/serper-keys', handle(async (_req, res) => {
+  res.json(getSerperKeysSummary());
+}) as any);
+
+router.put('/serper-keys', handle(async (req, res, userId) => {
+  const append = req.body?.mode === 'append';
+  const incoming = parseApiKeys(req.body?.keys);
+  const next = parseApiKeys(append ? [...getUiSerperKeys(), ...incoming] : incoming);
+  setUiSerperKeys(next);
+  await saveUserSettings(userId, { serper_keys: next });
+  res.json({ message: `Saved ${next.length} Serper key${next.length === 1 ? '' : 's'}.`, summary: getSerperKeysSummary() });
+}) as any);
+
+router.post('/serper-keys/test', handle(async (_req, res) => {
+  res.json({ summary: await testSerperKeys() });
 }) as any);
 
 export default router;

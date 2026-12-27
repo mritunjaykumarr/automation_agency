@@ -1,3 +1,5 @@
+import { NoSearchKeyError, withSerperKey } from './serperKeys';
+
 export class QuotaExceededError extends Error {
   constructor(message: string) {
     super(message);
@@ -24,21 +26,7 @@ export interface PlaceResult {
  * Listings come with the business name and usually a phone number and website.
  */
 export async function searchSerperPlaces(query: string, countryCode: string): Promise<PlaceResult[]> {
-  const apiKey = process.env.SERPER_API_KEY;
-  if (!apiKey) throw new QuotaExceededError('SERPER_API_KEY is not set. Get a key at https://serper.dev');
-
-  const response = await fetch(`${SERPER_BASE_URL}/places`, {
-    method: 'POST',
-    headers: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ q: query, gl: countryCode.toLowerCase() }),
-    signal: AbortSignal.timeout(20000),
-  });
-  const data: any = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = data.message || response.statusText;
-    if (isAccountProblem(response.status, message)) throw new QuotaExceededError(message);
-    throw new Error(`Serper places search failed (${response.status}): ${message}`);
-  }
+  const data: any = await serperPost('/places', { q: query, gl: countryCode.toLowerCase() });
   return (data.places || [])
     .filter((place: any) => place?.title)
     .map((place: any) => ({
@@ -49,9 +37,26 @@ export async function searchSerperPlaces(query: string, countryCode: string): Pr
     }));
 }
 
-/** Bad key or no credits left: there is no point in continuing the run. */
-function isAccountProblem(status: number, message: string): boolean {
-  return [401, 402, 403, 429].includes(status) || /not enough credits/i.test(message);
+/**
+ * One Serper request. A key that is out of credits or refused is set aside and the
+ * next saved key is used; only when every key is used up does the run stop.
+ */
+async function serperPost(path: string, body: Record<string, unknown>): Promise<any> {
+  try {
+    return await withSerperKey(async (key) => {
+      const response = await fetch(`${SERPER_BASE_URL}${path}`, {
+        method: 'POST',
+        headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20000),
+      });
+      const data: any = await response.json().catch(() => ({}));
+      return { status: response.status, message: data.message || response.statusText, value: data };
+    });
+  } catch (err) {
+    if (err instanceof NoSearchKeyError) throw new QuotaExceededError(err.message);
+    throw err;
+  }
 }
 
 const SERPER_BASE_URL = process.env.SERPER_BASE_URL || 'https://google.serper.dev';
@@ -63,12 +68,6 @@ export async function searchSerperAPI(
   onLog?: (msg: string) => void,
   resultsPerPageOverride?: number
 ): Promise<SearchResult[]> {
-  const apiKey = process.env.SERPER_API_KEY;
-
-  if (!apiKey) {
-    throw new QuotaExceededError('SERPER_API_KEY is not set. Get a key at https://serper.dev');
-  }
-
   const searchResults: SearchResult[] = [];
   // Serper accepts num up to 100. Requesting more per page means far more candidate
   // domains per query. Note: Serper bills num>10 at ~2 credits/request (not 1), so
@@ -87,34 +86,7 @@ export async function searchSerperAPI(
       console.log(msg);
       if (onLog) onLog(msg);
       
-      const response = await fetch(`${SERPER_BASE_URL}/search`, {
-        signal: AbortSignal.timeout(20000),
-        method: 'POST',
-        headers: { 
-            'X-API-KEY': apiKey,
-            'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-            q: query,
-            gl: gl,
-            page: pageNum,
-            num: resultsPerPage
-        })
-      });
-
-      const data: any = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        const status = response.status;
-        const message = data.message || response.statusText;
-        console.error(`[Serper] API Error on page ${pageNum}: [${status}] ${message}`);
-
-        if (onLog) onLog(`[Serper] Search failed: ${message}`);
-        if (isAccountProblem(status, message)) {
-          throw new QuotaExceededError(`Serper API auth/quota failed: ${message}`);
-        }
-        break; 
-      }
+      const data: any = await serperPost('/search', { q: query, gl, page: pageNum, num: resultsPerPage });
 
       const results = data.organic || [];
 

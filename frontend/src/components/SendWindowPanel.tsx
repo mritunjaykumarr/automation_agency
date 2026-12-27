@@ -133,7 +133,7 @@ export function SendWindowPanel() {
               </div>
             </div>
 
-            <div className="overflow-x-auto">
+            <div className="relative overflow-x-auto">
               <table className="mt-1 w-full min-w-[460px] border-collapse text-left text-[13.5px]">
                 <caption className="pb-2 text-left text-[13px] text-[#5E6573]">Today, in your time ({myZone.replace(/_/g, ' ')})</caption>
                 <thead>
