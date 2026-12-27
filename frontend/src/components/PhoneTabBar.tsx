@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { BookOpen, LogOut, MoreHorizontal, X, type LucideIcon } from 'lucide-react';
-import { InstallAppButton } from './AppInstall';
+import { DownloadApkButton, InstallAppButton } from './AppInstall';
 
 interface Item<T extends string> {
   tab: T;
@@ -108,7 +108,10 @@ export function PhoneTabBar<T extends string>({ main, more, active, onPick, emai
               <button type="button" onClick={onLogout} className="inline-flex items-center gap-2 py-1 text-[14px] text-[#871A22]">
                 <LogOut className="h-4 w-4" /> Sign out
               </button>
-              <InstallAppButton />
+              <span className="flex items-center gap-4">
+                <InstallAppButton />
+                <DownloadApkButton />
+              </span>
             </div>
           </div>
         </div>

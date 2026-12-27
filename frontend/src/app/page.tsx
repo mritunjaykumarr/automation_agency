@@ -14,7 +14,7 @@ import { CollectedData } from '../components/CollectedData';
 import { CountryFlag } from '../components/CountryFlag';
 import { TestModeTab } from '../components/TestModeTab';
 import { LandingPage } from '../components/LandingPage';
-import { InstallAppButton } from '../components/AppInstall';
+import { DownloadApkButton, InstallAppButton } from '../components/AppInstall';
 import { KeywordPicker } from '../components/KeywordPicker';
 import { PhoneTabBar } from '../components/PhoneTabBar';
 import { NoAccess } from '../components/NoAccess';
@@ -606,6 +606,7 @@ export default function Home() {
               </button>
               <InstallAppButton />
             </div>
+            <DownloadApkButton className="mt-3 inline-flex items-center gap-1.5 rounded-[5px] border border-[#C5CAD3] px-2.5 py-1.5 text-[13px] font-semibold text-[#23408F] hover:bg-[#F2F5FB]" />
           </div>
         </aside>
 
@@ -631,7 +632,10 @@ export default function Home() {
                 <Loader2 className="h-3.5 w-3.5 animate-spin" /> {scraper.progressPercent}%
               </button>
             ) : (
-              <InstallAppButton />
+              <span className="flex shrink-0 items-center gap-3">
+                <InstallAppButton />
+                <DownloadApkButton compact androidOnly />
+              </span>
             )}
           </div>
 
