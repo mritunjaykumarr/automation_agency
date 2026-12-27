@@ -17,6 +17,7 @@ import { LandingPage } from '../components/LandingPage';
 import { DownloadApkButton, InstallAppButton } from '../components/AppInstall';
 import { KeywordPicker } from '../components/KeywordPicker';
 import { PhoneTabBar } from '../components/PhoneTabBar';
+import { currentSubscription, playTone } from '../lib/notifications';
 import { AppSplash } from '../components/AppSplash';
 import { NoAccess } from '../components/NoAccess';
 import { SenderPrompt } from '../components/SenderSettings';
@@ -122,6 +123,22 @@ export default function Home() {
   const [triggerLoading, setTriggerLoading] = useState(false);
   const [scraperError, setScraperError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>('scraper');
+  // A notification can open a page: from the address (?tab=campaigns) or a message from the service worker.
+  useEffect(() => {
+    const pages: Tab[] = ['scraper', 'leads', 'campaigns', 'analytics', 'warmup', 'settings', 'test-mode'];
+    const open = (tab: string | null) => {
+      if (tab && (pages as string[]).includes(tab)) setActiveTab(tab as Tab);
+    };
+    const timer = window.setTimeout(() => open(new URLSearchParams(window.location.search).get('tab')), 0);
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'open-tab') open(event.data.tab);
+    };
+    navigator.serviceWorker?.addEventListener('message', onMessage);
+    return () => {
+      window.clearTimeout(timer);
+      navigator.serviceWorker?.removeEventListener('message', onMessage);
+    };
+  }, []);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [showRegionModal, setShowRegionModal] = useState(false);
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set(['United Kingdom', 'United States', 'Canada']));
@@ -282,11 +299,23 @@ export default function Home() {
       };
       // Keep the last 200 lines
       const onLog = (msg: string) => setLogs((prev) => [...prev, msg].slice(-200));
-      const onComplete = (data: { leadsCount: number; googleSheetUrl?: string }) =>
+      // The tone for live updates, on devices that don't get notifications (those play it from the notification).
+      let pushHere = false;
+      void currentSubscription().then((sub) => { pushHere = Boolean(sub); }).catch(() => undefined);
+      const chime = () => { if (!pushHere) playTone(); };
+      const onComplete = (data: { leadsCount: number; googleSheetUrl?: string }) => {
+        chime();
         setScraper((prev) => ({ ...prev, status: 'completed', googleSheetUrl: data.googleSheetUrl }));
+      };
       const onSent = () => setScraper((prev) => ({ ...prev, emailsSent: (prev.emailsSent || 0) + 1 }));
-      const onReplied = () => setScraper((prev) => ({ ...prev, emailsReplied: (prev.emailsReplied || 0) + 1 }));
-      const onBooked = () => setScraper((prev) => ({ ...prev, meetingsBooked: (prev.meetingsBooked || 0) + 1 }));
+      const onReplied = () => {
+        chime();
+        setScraper((prev) => ({ ...prev, emailsReplied: (prev.emailsReplied || 0) + 1 }));
+      };
+      const onBooked = () => {
+        chime();
+        setScraper((prev) => ({ ...prev, meetingsBooked: (prev.meetingsBooked || 0) + 1 }));
+      };
       const onError = (data: { message: string }) => setScraperError(data.message);
       const onWarning = (data: { message: string }) => setWarning(data.message);
       const onSenderProblem = (data: { message: string }) => setSenderProblem(data?.message || 'Your From address can no longer be used.');

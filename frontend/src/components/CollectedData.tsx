@@ -55,6 +55,11 @@ export interface Campaign {
   write_failed?: number;
   send_todo?: number;
   ai_completed: number;
+  /** The server's latest progress for this campaign (kept while you are on other pages). */
+  live_progress?: {
+    campaignId: string; stage: string; status: string; total: number; completed: number;
+    failed?: number; blocked?: number; reason?: string; currentEmail?: string; nextAt?: string | null; updatedAt?: string;
+  };
   /** Leads without an email: never analysed. */
   ai_skipped?: number;
   emails_generated: number;
@@ -154,6 +159,8 @@ export function CollectedData() {
         reason?: string;
         currentEmail?: string;
         nextAt?: string | null;
+        /** When the server recorded it, to tell newer from older. */
+        updatedAt?: string;
       }
     >
   >({});
@@ -182,6 +189,20 @@ export function CollectedData() {
     try {
       const data = await api<Campaign[]>('/api/campaigns', session?.access_token);
       setCampaigns(data);
+      // After leaving the page and coming back, show what is running from the server's record.
+      setProgressData((prev) => {
+        const next = { ...prev };
+        for (const c of data) {
+          const live = c.live_progress;
+          if (!live) continue;
+          const mine = next[c.id];
+          // A newer update that arrived over the live connection wins.
+          if (mine && mine.updatedAt && live.updatedAt && mine.updatedAt > live.updatedAt) continue;
+          const status = live.status === 'blocked_limit' ? live.status : live.status.charAt(0).toUpperCase() + live.status.slice(1);
+          next[c.id] = { ...live, status };
+        }
+        return next;
+      });
       setLoadError(null);
       if (data[0]?.automation_mode) setGlobalMode(data[0].automation_mode);
     } catch (err) {

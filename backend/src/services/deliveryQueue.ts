@@ -1,3 +1,4 @@
+import { reportProgress } from './progressBoard';
 import { io } from '../index';
 import { updateSheetRowColumns, getSheetLeads, isReadyToSend } from './googleSheetsService';
 import { getEmailProvider } from './email';
@@ -118,7 +119,7 @@ class DeliveryQueue {
     const sent = state.sent.get(campaignId) || 0;
     const failed = state.failed.get(campaignId) || 0;
     const waiting = state.queue.filter((item) => item.campaignId === campaignId).length;
-    io.to(userId).emit('campaign:progress', {
+    reportProgress(userId, {
       campaignId,
       stage: 'Email Campaign',
       status,

@@ -1,3 +1,4 @@
+import { reportProgress } from './progressBoard';
 import { io } from '../index';
 import { logger } from '../utils/logger';
 import { runAIAnalysisForCampaign, runEmailGenerationForCampaign, stopAIStage } from '../workers/aiWorker';
@@ -185,7 +186,8 @@ class PipelineOrchestrator {
       updatedAt: new Date().toISOString(),
     };
     this.stageStates.set(campaignId, state);
-    io.to(userId).emit('campaign:progress', state);
+    // Reaches open pages, is kept for pages opened later, and updates the phone's progress notification.
+    reportProgress(userId, state);
   }
 
   // ==========================================

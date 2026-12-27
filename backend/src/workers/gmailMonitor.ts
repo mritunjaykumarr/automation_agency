@@ -1,3 +1,4 @@
+import { reportProgress } from '../services/progressBoard';
 import { filterAllowedUserIds } from '../services/accessList';
 import { google } from 'googleapis';
 import { getAuthenticatedClient } from '../services/googleAuth';
@@ -8,6 +9,7 @@ import { CalendlyService } from '../services/calendlyService';
 import { getCampaignSheets, getSheetLeads, updateSheetRowColumns } from '../services/googleSheetsService';
 import { accountSendingTracker } from '../services/accountSendingTracker';
 import { logger } from '../utils/logger';
+import { notify } from '../services/pushService';
 import { deliveryQueue } from '../services/deliveryQueue';
 import { pipelineOrchestrator } from '../services/pipelineOrchestrator';
 import { GmailProvider } from '../services/email/GmailProvider';
@@ -202,6 +204,7 @@ export class GmailMonitor {
       { range: 'AI', values: [[now()]] },
     ]);
     io.to(userId).emit('lead:replied', { campaignId, leadId: lead.id, email, snippet: message.text.slice(0, 200) });
+    notify(userId, { title: `New reply from ${lead.business_name || email}`, body: message.text.replace(/\s+/g, ' ').trim().slice(0, 140) || 'Open the app to read it.', tag: `reply-${email}` });
 
     const tenant = await getTenantProfile(userId);
     const setStatus = (status: string, extra: { range: string; values: any[][] }[] = []) =>
@@ -289,6 +292,7 @@ export class GmailMonitor {
             { range: 'Z', values: [['Calendly Booked']] },
             { range: 'AI', values: [[new Date().toISOString()]] },
           ]);
+          notify(userId, { title: 'Meeting booked', body: `${lead.business_name || lead.email} booked a call with you.`, tag: `meeting-${lead.email}` });
           io.to(userId).emit('lead:meeting_booked', {
             campaignId: campaign.id,
             leadId: lead.id,
@@ -358,7 +362,7 @@ export class GmailMonitor {
       void this.sendFollowups(campaignId, userId, planned)
         .catch((err: any) => {
           logger.error(`[GmailMonitor] Follow-ups stopped for campaign ${campaignId}: ${err.message}`);
-          io.to(userId).emit('campaign:progress', {
+          reportProgress(userId, {
             campaignId,
             stage: 'Follow-ups',
             status: 'Failed',
@@ -382,7 +386,7 @@ export class GmailMonitor {
     const tenant = await getTenantProfile(userId);
     const provider = new GmailProvider();
     const emit = (status: string, completed: number) =>
-      io.to(userId).emit('campaign:progress', { campaignId, stage: 'Follow-ups', status, total: leads.length, completed });
+      reportProgress(userId, { campaignId, stage: 'Follow-ups', status, total: leads.length, completed });
     let sent = 0;
 
     for (const [index, lead] of leads.entries()) {

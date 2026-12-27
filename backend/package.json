@@ -9,7 +9,7 @@
     "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
     "lint": "eslint src/**/*.ts",
     "format": "prettier --write src/**/*.ts",
-    "test": "ts-node --transpile-only src/tests/test_scraper_extraction.ts && ts-node --transpile-only src/tests/test_rules.ts && ts-node --transpile-only src/tests/test_warmup.ts && ts-node --transpile-only src/tests/test_send_window.ts && ts-node --transpile-only src/tests/test_serper_keys.ts && ts-node --transpile-only src/tests/test_full_run.ts",
+    "test": "ts-node --transpile-only src/tests/test_scraper_extraction.ts && ts-node --transpile-only src/tests/test_rules.ts && ts-node --transpile-only src/tests/test_warmup.ts && ts-node --transpile-only src/tests/test_send_window.ts && ts-node --transpile-only src/tests/test_serper_keys.ts && ts-node --transpile-only src/tests/test_progress_board.ts && ts-node --transpile-only src/tests/test_full_run.ts",
     "test:scraper": "ts-node --transpile-only src/tests/test_scraper_extraction.ts",
     "typecheck": "tsc --noEmit",
     "setup:browser": "playwright install chromium"
@@ -23,6 +23,7 @@
     "@types/express": "^5.0.6",
     "@types/morgan": "^1.9.10",
     "@types/node": "^26.1.1",
+    "@types/web-push": "^3.6.4",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "duck-duck-scrape": "^2.2.7",
@@ -34,6 +35,7 @@
     "playwright": "^1.61.1",
     "socket.io": "^4.8.3",
     "typescript": "^5",
+    "web-push": "^4.0.0",
     "winston": "^3.19.0",
     "zod": "^4.4.3"
   },
