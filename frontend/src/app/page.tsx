@@ -17,6 +17,7 @@ import { LandingPage } from '../components/LandingPage';
 import { DownloadApkButton, InstallAppButton } from '../components/AppInstall';
 import { KeywordPicker } from '../components/KeywordPicker';
 import { PhoneTabBar } from '../components/PhoneTabBar';
+import { AppSplash } from '../components/AppSplash';
 import { NoAccess } from '../components/NoAccess';
 import { SenderPrompt } from '../components/SenderSettings';
 import { WarmupTab } from '../components/WarmupTab';
@@ -77,7 +78,21 @@ type Tab = 'scraper' | 'leads' | 'campaigns' | 'analytics' | 'warmup' | 'setting
 
 export default function Home() {
   const router = useRouter();
+  // True inside the installed Android app (or an installed web app), where there is no landing page.
+  const [installedApp, setInstalledApp] = useState(false);
+  useEffect(() => {
+    const installed =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      document.referrer.startsWith('android-app://') ||
+      new URLSearchParams(window.location.search).get('source') === 'app';
+    const timer = window.setTimeout(() => setInstalledApp(installed), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   const { user, session, isLoading, logout, loginWithGoogle } = useAuthStore();
+  // The installed app goes straight to sign-in when nobody is signed in.
+  useEffect(() => {
+    if (installedApp && !isLoading && !session) router.replace('/login');
+  }, [installedApp, isLoading, session, router]);
   const [googleReconnect, setGoogleReconnect] = useState<{ message: string } | null>(null);
   const [senderProblem, setSenderProblem] = useState<string | null>(null);
   const [askSender, setAskSender] = useState(false);
@@ -352,19 +367,16 @@ export default function Home() {
 
   if (isLoading) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[#ECEEF1]">
-        <Loader2 className="h-6 w-6 animate-spin text-[#23408F]" />
-      </div>
+      <AppSplash />
     );
   }
 
-  if (!session) return <LandingPage onStart={() => router.push('/login')} />;
+  // Inside the installed app, signing in comes first; the marketing page is for the website.
+  if (!session) return installedApp ? <AppSplash /> : <LandingPage onStart={() => router.push('/login')} />;
 
   if (!access) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[#ECEEF1]">
-        <Loader2 className="h-6 w-6 animate-spin text-[#23408F]" />
-      </div>
+      <AppSplash />
     );
   }
 

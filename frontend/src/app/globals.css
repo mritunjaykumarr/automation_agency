@@ -29,6 +29,24 @@ body {
   overflow-x: clip;
 }
 
+/* App feel on phones: no browser pull-to-refresh or bounce, and no grey flash when tapping. */
+html,
+body {
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+button,
+nav a,
+[role="tab"] {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+@keyframes splash {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
 /* Browsers keep fieldsets as wide as their content; let them shrink to a phone screen. */
 fieldset {
   min-width: 0;
