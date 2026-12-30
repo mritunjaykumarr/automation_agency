@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 process.env.SUPABASE_URL ||= 'http://supabase.test';
 process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'test';
 // Loaded after the variables above: the settings store needs them.
-const { DEFAULT_SEND_WINDOW, cleanSendWindow, isOpen, leadZone, nextOpen, timeIn } = require('../services/sendWindow') as typeof import('../services/sendWindow');
+const { DEFAULT_SEND_WINDOW, cleanSendWindow, inHolidayBreak, isOpen, leadZone, nextOpen, timeIn } = require('../services/sendWindow') as typeof import('../services/sendWindow');
 
 let passed = 0;
 function step(name: string, work: () => void) {
@@ -86,7 +86,16 @@ step('settings are cleaned', () => {
 });
 
 step('times read naturally', () => {
-  assert.equal(timeIn('America/New_York', new Date('2027-01-18T13:00:00Z')), 'Mon 8:00 am');
+  assert.equal(timeIn('America/New_York', new Date('2027-01-18T13:00:00Z')), 'Mon 18 Jan, 8:00 am');
+  // The holiday pause: on 30 December the next UK slot is Monday 4 January (2 January is a Saturday).
+  const settings = { enabled: true, afternoon: true, days: [1, 2, 3, 4, 5], holidayBreak: true };
+  const wed = new Date('2026-12-30T11:40:00Z');
+  assert.equal(inHolidayBreak('Europe/London', wed, settings), true);
+  assert.equal(timeIn('Europe/London', nextOpen('Europe/London', wed, settings)!), 'Mon 4 Jan, 8:00 am');
+  // With the pause off, the next slot is today at 1 pm (11:40 is between the morning and afternoon windows).
+  const off = { ...settings, holidayBreak: false };
+  assert.equal(inHolidayBreak('Europe/London', wed, off), false);
+  assert.equal(timeIn('Europe/London', nextOpen('Europe/London', wed, off)!), 'Wed 30 Dec, 1:00 pm');
 });
 
 console.log(`=== SEND WINDOW: ${passed} passed ===`);

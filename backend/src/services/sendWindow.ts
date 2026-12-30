@@ -196,11 +196,18 @@ function partsIn(zone: string, at: Date) {
   return { weekday, month: Number(p.month), day: Number(p.day), hour: Number(p.hour), minute: Number(p.minute) };
 }
 
+const inBreak = (t: { month: number; day: number }) => (t.month === 12 && t.day >= 24) || (t.month === 1 && t.day <= 2);
+
+/** True while the 24 December – 2 January pause is on and today falls in it (in that zone). */
+export function inHolidayBreak(zone: string, at: Date, s: SendWindowSettings): boolean {
+  return s.enabled && s.holidayBreak && inBreak(partsIn(zone, at));
+}
+
 export function isOpen(zone: string, at: Date, s: SendWindowSettings): boolean {
   if (!s.enabled) return true;
   const t = partsIn(zone, at);
   if (!s.days.includes(t.weekday)) return false;
-  if (s.holidayBreak && ((t.month === 12 && t.day >= 24) || (t.month === 1 && t.day <= 2))) return false;
+  if (s.holidayBreak && inBreak(t)) return false;
   return sendHours(s).some(([from, to]) => t.hour >= from && t.hour < to);
 }
 
@@ -215,7 +222,9 @@ export function nextOpen(zone: string, from: Date, s: SendWindowSettings): Date 
   return null;
 }
 
-/** "Tue 8:00 am" in a zone. */
+/** "Mon 4 Jan, 8:00 am" in a zone. The date is always shown, so a later week is not mistaken for this one. */
 export function timeIn(zone: string, at: Date): string {
-  return new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', hour: 'numeric', minute: '2-digit', hour12: true }).format(at).replace(/\s?([ap])m/i, ' $1m');
+  const part = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { timeZone: zone, ...o }).format(at);
+  const time = part({ hour: 'numeric', minute: '2-digit', hour12: true }).replace(/\s?([ap])m/i, ' $1m');
+  return `${part({ weekday: 'short' })} ${part({ day: 'numeric', month: 'short' })}, ${time}`;
 }
