@@ -213,7 +213,7 @@ export function LeadActions({ ids, picks, count, filter, onClear, onChanged }: P
           <div className="flex items-center justify-between gap-3">
             <span className="flex items-center gap-2">
               {running && <Loader2 className="h-4 w-4 shrink-0 animate-spin" />}
-              {state.message}{running && state.done > 0 ? `: ${state.done} of ${state.total}` : ''}{!running && state.nextAt ? ` That is ${new Date(state.nextAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} your time.` : ''}
+              {state.message}{running && state.done > 0 ? `: ${state.done} of ${state.total}` : ''}{!running && state.nextAt ? ` That is ${new Date(state.nextAt).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} your time.` : ''}
             </span>
             {running
               ? <button type="button" onClick={stop} className="inline-flex items-center gap-1.5 rounded-lg border border-violet-400/40 px-3 py-1.5 text-xs font-bold cursor-pointer"><Square className="h-3 w-3" /> Stop</button>
