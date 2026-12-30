@@ -214,7 +214,14 @@ function googleApi(url: URL, init: RequestInit): Response {
     });
     return json({ id: `sent-${sentMail.length}` });
   }
-  if (p === '/gmail/v1/users/me/messages') return json({ messages: inbox.filter((m) => !markedRead.includes(m.id)).map((m) => ({ id: m.id })) });
+  if (p === '/gmail/v1/users/me/messages') {
+    // Like Gmail: "from:someone" only lists their messages (read or not); otherwise the unread ones.
+    const from = /(?:^|\s)from:(\S+)/.exec(url.searchParams.get('q') || '')?.[1]?.toLowerCase();
+    const listed = from
+      ? inbox.filter((m) => m.payload.headers.find((h: any) => h.name === 'From')!.value.toLowerCase().includes(from))
+      : inbox.filter((m) => !markedRead.includes(m.id));
+    return json({ messages: listed.map((m) => ({ id: m.id })) });
+  }
   const message = p.match(/^\/gmail\/v1\/users\/me\/messages\/([^/]+)(\/modify)?$/);
   if (message?.[2]) {
     markedRead.push(message[1]!);
@@ -652,7 +659,7 @@ async function main() {
     assert.equal(draft.thread_id, 'thread-question');
     assert.equal(draft.their_message, 'How much would this cost?');
     await GmailMonitor.checkRepliesForUser('u1');
-    assert.equal(db.reply_drafts!.length, 1, 'one draft per message');
+    assert.equal(db.reply_drafts!.filter((r) => r.lead_email === 'office@city-plumb.example').length, 1, 'one draft per message');
 
     // Edit, then ask the AI to rewrite with a note.
     assert.equal((await api(`/api/replies/${draft.id}`, { method: 'PUT', body: JSON.stringify({ draft: '' }) })).status, 400);
@@ -683,10 +690,39 @@ async function main() {
     assert.equal(sent.subject, 'Re: Edited');
     assert.ok(sent.html.includes('Thanks. I will confirm the price today.'));
     assert.equal(await replies.sendDueReplies(), 0, 'never sent twice');
-    assert.equal(db.reply_drafts![0]!.status, 'sent');
+    assert.equal(db.reply_drafts!.find((r) => r.id === draft.id)!.status, 'sent');
     assert.equal((await rowOf('office@city-plumb.example')).ai_reply_status, 'Replied');
     assert.equal((await api(`/api/replies/${draft.id}`, { method: 'PUT', body: JSON.stringify({ draft: 'too late' }) })).status, 409);
     await api('/api/campaigns/sending-settings', { method: 'PUT', body: JSON.stringify({ sendWindow: { enabled: false } }) });
+  });
+  await step('replies from before the Replies page are brought in from the sheets, once', async () => {
+    const replies = require('../services/replyDrafts') as typeof import('../services/replyDrafts');
+    // An older reply nobody answered, recorded only in the sheet.
+    const row = (await rowOf('hello@happy-smiles.example')).sheet_row_index;
+    await updateSheetRowColumns('u1', campaign, row, [
+      { range: 'X', values: [['Reply Received']] },
+      { range: 'Y', values: [['2026-12-20T10:00:00.000Z']] },
+      { range: 'Z', values: [['Needs Your Reply']] },
+      { range: 'AA', values: [['Can you send some examples of your work?']] },
+    ]);
+    const before = db.reply_drafts!.length;
+    const added = await replies.importEarlierReplies('u1', true);
+    assert.equal(added, 1, 'only the reply not on the page yet');
+    const happy = db.reply_drafts!.find((r) => r.lead_email === 'hello@happy-smiles.example')!;
+    assert.equal(happy.status, 'draft');
+    assert.equal(happy.their_message, 'Can you send some examples of your work?');
+    assert.equal(happy.created_at, '2026-12-20T10:00:00.000Z');
+    await until('the AI writes its answer', () => db.reply_drafts!.find((r) => r.id === happy.id)!.draft.length > 0);
+    // The meeting request answered automatically earlier shows under Sent.
+    const bright = db.reply_drafts!.find((r) => r.lead_email === 'info@bright-dental.example')!;
+    assert.equal(bright.status, 'sent');
+    assert.match(bright.draft, /booking link was sent/);
+    // The one already on the page is not added again, and a second import adds nothing.
+    assert.equal(db.reply_drafts!.filter((r) => r.lead_email === 'office@city-plumb.example').length, 1);
+    assert.equal(await replies.importEarlierReplies('u1', true), 0);
+    assert.equal(db.reply_drafts!.length, before + added);
+    const listed: any = await (await api('/api/replies')).json();
+    assert.ok(listed.replies.some((r: any) => r.lead_email === 'hello@happy-smiles.example'));
   });
   await step('emails can be sent from a confirmed "Send mail as" address, and never from an unconfirmed one', async () => {
     const listed: any = await (await api('/api/sender')).json();

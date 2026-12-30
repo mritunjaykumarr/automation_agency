@@ -11,7 +11,10 @@ import { getTenantProfile } from '../utils/tenantConfig';
 import { plainReplyHtml } from './replyService';
 import { getSendWindow, isOpen, leadZone, nextOpen, timeIn } from './sendWindow';
 import { GmailProvider } from './email/GmailProvider';
-import { updateSheetRowColumns } from './googleSheetsService';
+import { getCampaignSheets, getSheetLeads, updateSheetRowColumns } from './googleSheetsService';
+import { getAuthenticatedClient } from './googleAuth';
+import { messageText } from './replyService';
+import { google } from 'googleapis';
 import { io } from '../index';
 
 export type DraftStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'dismissed' | 'failed';
@@ -61,6 +64,10 @@ export async function createReplyDraft(input: {
   messageId?: string;
   intent?: string;
   draft?: string;
+  /** For replies that were already answered before this page existed. */
+  status?: DraftStatus;
+  sentAt?: string;
+  createdAt?: string;
 }): Promise<ReplyDraft | null> {
   const zone = leadZone(input.lead || {});
   if (input.messageId) {
@@ -82,7 +89,9 @@ export async function createReplyDraft(input: {
       message_id: input.messageId || null,
       intent: input.intent || null,
       draft: (input.draft || '').trim(),
-      status: 'draft',
+      status: input.status || 'draft',
+      ...(input.sentAt ? { sent_at: input.sentAt } : {}),
+      ...(input.createdAt ? { created_at: input.createdAt } : {}),
       zone: zone.zone,
       place: zone.place,
     })
@@ -185,6 +194,104 @@ export function describeSendAt(draft: Pick<ReplyDraft, 'zone' | 'place' | 'send_
   if (!draft.send_at) return '';
   const at = new Date(draft.send_at);
   return draft.zone ? `${timeIn(draft.zone, at)} ${draft.place || ''} time`.replace(/\s+time$/, ' time') : at.toISOString();
+}
+
+// ---------------------------------------------------------------------------
+// Replies that came in before this page existed
+
+const lastImport = new Map<string, number>();
+const IMPORT_EVERY_MS = 10 * 60_000;
+
+const validDate = (value: string) => (value && !Number.isNaN(Date.parse(value)) ? new Date(value).toISOString() : undefined);
+
+/**
+ * Brings in replies recorded in the campaign sheets that are not on the Replies page yet.
+ * Unanswered ones become drafts (the AI writes them in the background); ones that were
+ * already answered automatically are listed under Sent. Opt-outs are left out.
+ * Runs at most every 10 minutes per user. Returns how many were added.
+ */
+export async function importEarlierReplies(userId: string, force = false): Promise<number> {
+  if (!force && Date.now() - (lastImport.get(userId) || 0) < IMPORT_EVERY_MS) return 0;
+  lastImport.set(userId, Date.now());
+
+  const { data: existing } = await supabase.from(TABLE).select('campaign_id, lead_email').eq('user_id', userId);
+  const known = new Set((existing || []).map((r: any) => `${r.campaign_id}|${r.lead_email}`));
+
+  // Gmail tells us the conversation, so the answer goes in the same thread.
+  let gmail: ReturnType<typeof google.gmail> | null = null;
+  try {
+    gmail = google.gmail({ version: 'v1', auth: await getAuthenticatedClient(userId) });
+  } catch {
+    gmail = null;
+  }
+  const findThread = async (email: string) => {
+    if (!gmail) return null;
+    try {
+      const list = await gmail.users.messages.list({ userId: 'me', q: `from:${email} newer_than:120d`, maxResults: 1 });
+      const id = list.data.messages?.[0]?.id;
+      if (!id) return null;
+      const full = await gmail.users.messages.get({ userId: 'me', id, format: 'full' });
+      const header = (name: string) => full.data.payload?.headers?.find((h) => h.name?.toLowerCase() === name)?.value || '';
+      return { threadId: full.data.threadId || undefined, messageId: header('message-id') || undefined, subject: header('subject') || undefined, text: messageText(full.data) };
+    } catch {
+      return null;
+    }
+  };
+
+  const toWrite: string[] = [];
+  let added = 0;
+  for (const campaign of await getCampaignSheets(userId)) {
+    if (!campaign.replies_received) continue;
+    for (const lead of await getSheetLeads(userId, campaign.id)) {
+      if (!['Reply Received', 'Replied'].includes(lead.reply_status)) continue;
+      if (lead.ai_reply_status === 'Not Interested') continue;
+      const email = String(lead.email || '').trim().toLowerCase();
+      if (!email || known.has(`${campaign.id}|${email}`)) continue;
+      known.add(`${campaign.id}|${email}`);
+
+      const thread = await findThread(email);
+      const sheetText = lead.conversation_status && lead.conversation_status !== 'Pending' ? lead.conversation_status : '';
+      const answered = lead.ai_reply_status === 'Meeting Link Sent' || lead.ai_reply_status === 'Replied';
+      const receivedAt = validDate(lead.reply_time);
+      const draft = await createReplyDraft({
+        userId,
+        campaignId: campaign.id,
+        lead,
+        theirMessage: sheetText || thread?.text || '(Their message is in your Gmail.)',
+        ...(thread?.subject || lead.generated_email_subject ? { subject: thread?.subject || `Re: ${lead.generated_email_subject}` } : {}),
+        ...(thread?.threadId ? { threadId: thread.threadId } : {}),
+        ...(thread?.messageId ? { messageId: thread.messageId } : {}),
+        intent: answered ? (lead.ai_reply_status === 'Meeting Link Sent' ? 'MEETING' : 'QUESTION') : 'EARLIER',
+        draft: answered
+          ? lead.ai_reply_status === 'Meeting Link Sent'
+            ? 'Your booking link was sent to them automatically.'
+            : 'This was answered automatically.'
+          : '',
+        ...(answered ? { status: 'sent' as const, ...(receivedAt ? { sentAt: receivedAt } : {}) } : {}),
+        ...(receivedAt ? { createdAt: receivedAt } : {}),
+      });
+      if (draft) {
+        added++;
+        if (!answered) toWrite.push(draft.id);
+      }
+    }
+  }
+
+  // The AI writes the unanswered ones in the background; the page updates as each is ready.
+  if (toWrite.length) {
+    void (async () => {
+      for (const id of toWrite) {
+        try {
+          await writeDraftWithAi(userId, id);
+          io.to(userId).emit('reply:draft', { id });
+        } catch (err: any) {
+          logger.warn(`[Replies] Could not write an answer for an earlier reply: ${err.message}`);
+        }
+      }
+    })();
+  }
+  if (added) logger.info(`[Replies] Brought in ${added} earlier repl${added === 1 ? 'y' : 'ies'} for ${userId}.`);
+  return added;
 }
 
 // ---------------------------------------------------------------------------
