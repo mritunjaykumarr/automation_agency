@@ -7,6 +7,8 @@ import { api } from '../lib/api';
 
 export interface SendWindow {
   enabled: boolean;
+  /** 'working' = 9 am – 5 pm their time; 'best' = 8–10 am and 1–3 pm. */
+  hours: 'working' | 'best';
   afternoon: boolean;
   days: number[];
   holidayBreak: boolean;
@@ -43,7 +45,9 @@ function atLocalHour(zone: string, hour: number, now = new Date()): Date {
 const clock = (d: Date) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const range = (zone: string, from: number, to: number) => `${clock(atLocalHour(zone, from))} – ${clock(atLocalHour(zone, to))}`;
 
-/** Settings: emails go out only in each lead's morning (and early afternoon). */
+const DEFAULTS: SendWindow = { enabled: true, hours: 'working', afternoon: true, days: [1, 2, 3, 4, 5], holidayBreak: false };
+
+/** Settings: emails and follow-ups go out in each lead's working hours, in their own time zone. */
 export function SendWindowPanel() {
   const token = useAuthStore((state) => state.session?.access_token);
   const [value, setValue] = useState<SendWindow | null>(null);
@@ -54,7 +58,7 @@ export function SendWindowPanel() {
   useEffect(() => {
     if (!token) return;
     api<{ sendWindow?: SendWindow }>('/api/campaigns/sending-settings', token)
-      .then((data) => setValue((current) => current ?? data.sendWindow ?? { enabled: true, afternoon: true, days: [1, 2, 3, 4, 5], holidayBreak: true }))
+      .then((data) => setValue((current) => current ?? { ...DEFAULTS, ...data.sendWindow }))
       .catch((err: Error) => setNotice({ ok: false, text: err.message }));
   }, [token]);
 
@@ -64,7 +68,14 @@ export function SendWindowPanel() {
     setNotice(null);
     try {
       await api('/api/campaigns/sending-settings', token, { method: 'PUT', body: JSON.stringify({ sendWindow: value }) });
-      setNotice({ ok: true, text: value.enabled ? 'Saved. Emails will go out in each lead’s morning.' : 'Saved. Emails will go out as soon as they are ready.' });
+      setNotice({
+        ok: true,
+        text: !value.enabled
+          ? 'Saved. Emails will go out as soon as they are ready.'
+          : value.hours === 'working'
+            ? 'Saved. Emails, follow-ups and replies go out between 9 am and 5 pm in each lead’s own time.'
+            : 'Saved. Emails, follow-ups and replies go out 8–10 am and 1–3 pm in each lead’s own time.',
+      });
     } catch (err) {
       setNotice({ ok: false, text: (err as Error).message });
     }
@@ -81,9 +92,9 @@ export function SendWindowPanel() {
     <section className="desk-panel p-6" aria-labelledby="send-window-title">
       <h2 id="send-window-title" className="text-[17px] font-semibold">When emails go out</h2>
       <p className="mt-1 max-w-[68ch] text-[14px] text-[#5E6573]">
-        After a search, the AI analysis and the writing are done, approved emails wait and go out at the start of the
-        lead’s working day, in their own time zone. The app works out where each lead is from the city searched and
-        their phone number.
+        First emails, follow-ups and your replies wait for the lead’s working hours in their own time zone, so a
+        business in London and one in Los Angeles each get your email during their day. The app works out where each
+        lead is from the city searched and their phone number.
       </p>
 
       {!value ? (
@@ -99,18 +110,28 @@ export function SendWindowPanel() {
           </label>
 
           <fieldset disabled={!value.enabled} className="mt-4 space-y-4 disabled:opacity-50">
-            <label className="flex items-start gap-3 text-[14px]">
-              <input type="checkbox" checked={value.afternoon} onChange={(e) => setValue({ ...value, afternoon: e.target.checked })} className="mt-0.5 h-4 w-4 accent-[#23408F]" />
-              <span>
-                Also send 1–3 pm their time
-                <span className="block text-[13px] text-[#5E6573]">8–10 am is always used. The afternoon helps when you have many emails.</span>
-              </span>
-            </label>
+            <div role="radiogroup" aria-labelledby="send-hours" className="space-y-2.5">
+              <span className="text-[13px] font-semibold" id="send-hours">Hours, their time</span>
+              <label className="flex items-start gap-3 text-[14px]">
+                <input type="radio" name="send-hours" checked={value.hours === 'working'} onChange={() => setValue({ ...value, hours: 'working' })} className="mt-0.5 h-4 w-4 accent-[#23408F]" />
+                <span>
+                  Working hours, 9 am – 5 pm
+                  <span className="block text-[13px] text-[#5E6573]">Recommended. Spreads your emails over the whole working day.</span>
+                </span>
+              </label>
+              <label className="flex items-start gap-3 text-[14px]">
+                <input type="radio" name="send-hours" checked={value.hours === 'best'} onChange={() => setValue({ ...value, hours: 'best', afternoon: true })} className="mt-0.5 h-4 w-4 accent-[#23408F]" />
+                <span>
+                  Best hours only, 8–10 am and 1–3 pm
+                  <span className="block text-[13px] text-[#5E6573]">When people tend to clear their inbox. Fewer emails go out per day.</span>
+                </span>
+              </label>
+            </div>
             <label className="flex items-start gap-3 text-[14px]">
               <input type="checkbox" checked={value.holidayBreak} onChange={(e) => setValue({ ...value, holidayBreak: e.target.checked })} className="mt-0.5 h-4 w-4 accent-[#23408F]" />
               <span>
                 Pause from 24 December to 2 January
-                <span className="block text-[13px] text-[#5E6573]">Most small businesses are closed or don’t read new email then.</span>
+                <span className="block text-[13px] text-[#5E6573]">Optional. Many small businesses are closed then.</span>
               </span>
             </label>
             <div>
@@ -134,21 +155,33 @@ export function SendWindowPanel() {
             </div>
 
             <div className="relative overflow-x-auto">
-              <table className="mt-1 w-full min-w-[460px] border-collapse text-left text-[13.5px]">
+              <table className="mt-1 w-full min-w-[360px] border-collapse text-left text-[13.5px]">
                 <caption className="pb-2 text-left text-[13px] text-[#5E6573]">Today, in your time ({myZone.replace(/_/g, ' ')})</caption>
                 <thead>
                   <tr className="border-b border-[#DDE0E6] text-[13px] text-[#5E6573]">
                     <th scope="col" className="py-2 pr-3 font-semibold">Leads in</th>
-                    <th scope="col" className="py-2 pr-3 font-semibold">Their 8–10 am</th>
-                    <th scope="col" className="py-2 font-semibold">Their 1–3 pm</th>
+                    {value.hours === 'working' ? (
+                      <th scope="col" className="py-2 font-semibold">Their 9 am – 5 pm</th>
+                    ) : (
+                      <>
+                        <th scope="col" className="py-2 pr-3 font-semibold">Their 8–10 am</th>
+                        <th scope="col" className="py-2 font-semibold">Their 1–3 pm</th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
                   {REGIONS.map((r) => (
                     <tr key={r.zone} className="border-b border-[#EEF0F3]">
                       <th scope="row" className="py-2 pr-3 font-normal">{r.label}</th>
-                      <td className="py-2 pr-3 tabular-nums">{range(r.zone, 8, 10)}</td>
-                      <td className={`py-2 tabular-nums ${value.afternoon ? '' : 'text-[#9AA0AB] line-through'}`}>{range(r.zone, 13, 15)}</td>
+                      {value.hours === 'working' ? (
+                        <td className="py-2 tabular-nums">{range(r.zone, 9, 17)}</td>
+                      ) : (
+                        <>
+                          <td className="py-2 pr-3 tabular-nums">{range(r.zone, 8, 10)}</td>
+                          <td className="py-2 tabular-nums">{range(r.zone, 13, 15)}</td>
+                        </>
+                      )}
                     </tr>
                   ))}
                 </tbody>

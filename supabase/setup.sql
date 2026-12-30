@@ -263,3 +263,33 @@ CREATE TABLE IF NOT EXISTS public.app_secrets (
 );
 ALTER TABLE public.app_secrets ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.app_secrets FROM anon, authenticated;
+
+-- Replies from leads: the AI-written answer waits here for review, then goes out
+-- in the lead's working hours. Only the server (service role) reads or writes it.
+CREATE TABLE IF NOT EXISTS public.reply_drafts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    campaign_id TEXT NOT NULL,
+    row_index INTEGER,
+    lead_id TEXT,
+    lead_email TEXT NOT NULL,
+    business_name TEXT,
+    their_message TEXT,
+    subject TEXT,
+    thread_id TEXT,
+    message_id TEXT,
+    intent TEXT,
+    draft TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'scheduled', 'sending', 'sent', 'dismissed', 'failed')),
+    zone TEXT,
+    place TEXT,
+    send_at TIMESTAMPTZ,
+    sent_at TIMESTAMPTZ,
+    error TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS reply_drafts_user_status ON public.reply_drafts (user_id, status);
+CREATE INDEX IF NOT EXISTS reply_drafts_due ON public.reply_drafts (status, send_at);
+ALTER TABLE public.reply_drafts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.reply_drafts FROM anon, authenticated;

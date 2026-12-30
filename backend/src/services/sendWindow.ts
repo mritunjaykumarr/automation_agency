@@ -1,6 +1,6 @@
 /**
- * Send windows: emails go out only while it is morning (and, if allowed, early
- * afternoon) on a working day where the lead is. The lead's time zone comes
+ * Send windows: emails go out only during working hours (or, if chosen, only the
+ * best hours) on a working day where the lead is. The lead's time zone comes
  * from the city in the search, then the phone area code, then the country.
  */
 import { loadUserSettings, saveUserSettings } from './userSettingsStore';
@@ -8,7 +8,9 @@ import { loadUserSettings, saveUserSettings } from './userSettingsStore';
 export interface SendWindowSettings {
   /** Off = send as soon as an email is ready, as before. */
   enabled: boolean;
-  /** Also send 1–3 pm local time, not only 8–10 am. */
+  /** 'working' = 9 am – 5 pm their time; 'best' = 8–10 am (and 1–3 pm if `afternoon`). */
+  hours: 'working' | 'best';
+  /** With 'best' hours: also send 1–3 pm local time, not only 8–10 am. */
   afternoon: boolean;
   /** Local weekdays to send on, 1 = Monday … 7 = Sunday. */
   days: number[];
@@ -16,11 +18,18 @@ export interface SendWindowSettings {
   holidayBreak: boolean;
 }
 
-export const DEFAULT_SEND_WINDOW: SendWindowSettings = { enabled: true, afternoon: true, days: [1, 2, 3, 4, 5], holidayBreak: true };
+export const DEFAULT_SEND_WINDOW: SendWindowSettings = { enabled: true, hours: 'working', afternoon: true, days: [1, 2, 3, 4, 5], holidayBreak: false };
 
 /** Start and end hours (local), end not included. */
 export const MORNING: [number, number] = [8, 10];
 export const AFTERNOON: [number, number] = [13, 15];
+export const WORKING: [number, number] = [9, 17];
+
+/** The local hour ranges emails may go out in, with these settings. */
+export function sendHours(s: SendWindowSettings): [number, number][] {
+  if (s.hours === 'working') return [WORKING];
+  return s.afternoon ? [MORNING, AFTERNOON] : [MORNING];
+}
 
 export function cleanSendWindow(raw: unknown): SendWindowSettings {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<SendWindowSettings>;
@@ -29,6 +38,7 @@ export function cleanSendWindow(raw: unknown): SendWindowSettings {
     : DEFAULT_SEND_WINDOW.days;
   return {
     enabled: typeof r.enabled === 'boolean' ? r.enabled : DEFAULT_SEND_WINDOW.enabled,
+    hours: r.hours === 'best' || r.hours === 'working' ? r.hours : DEFAULT_SEND_WINDOW.hours,
     afternoon: typeof r.afternoon === 'boolean' ? r.afternoon : DEFAULT_SEND_WINDOW.afternoon,
     days: days.length ? days : DEFAULT_SEND_WINDOW.days,
     holidayBreak: typeof r.holidayBreak === 'boolean' ? r.holidayBreak : DEFAULT_SEND_WINDOW.holidayBreak,
@@ -191,8 +201,7 @@ export function isOpen(zone: string, at: Date, s: SendWindowSettings): boolean {
   const t = partsIn(zone, at);
   if (!s.days.includes(t.weekday)) return false;
   if (s.holidayBreak && ((t.month === 12 && t.day >= 24) || (t.month === 1 && t.day <= 2))) return false;
-  const inRange = ([from, to]: [number, number]) => t.hour >= from && t.hour < to;
-  return inRange(MORNING) || (s.afternoon && inRange(AFTERNOON));
+  return sendHours(s).some(([from, to]) => t.hour >= from && t.hour < to);
 }
 
 /** The next time the window opens there (now, if it is open). Checked in 15-minute steps, up to 3 weeks ahead. */

@@ -266,7 +266,7 @@ async function queueSend(userId: string, open: any[], rows: Map<string, Target>,
   let nextAt: string | undefined;
   if (next && next.at.getTime() > Date.now() + 60_000) {
     nextAt = next.at.toISOString();
-    message = `${plural(batch.length, 'email is', 'emails are')} queued and will go out in each lead's morning. The first goes ${timeIn(next.zone, next.at)} ${next.place} time.`;
+    message = `${plural(batch.length, 'email is', 'emails are')} queued and will go out in each lead's working hours, their time. The first goes ${timeIn(next.zone, next.at)} ${next.place} time.`;
   }
   return { queued: batch.length, stopped: false, nextAt, message };
 }
