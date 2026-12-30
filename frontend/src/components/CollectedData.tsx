@@ -1010,7 +1010,7 @@ export function CollectedData() {
                     <p className="text-xs text-amber-200">
                       {liveProg.reason}
                       {liveProg.status === 'Scheduled' && liveProg.nextAt && (
-                        <> That is {new Date(liveProg.nextAt).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} your time.</>
+                        <> That is {new Date(liveProg.nextAt).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} your time.</>
                       )}
                     </p>
                   )}

@@ -6,7 +6,7 @@ import { logger } from '../utils/logger';
 import { addTracking } from '../utils/trackingTokens';
 import { pipelineOrchestrator } from './pipelineOrchestrator';
 import { accountSendingTracker } from './accountSendingTracker';
-import { getSendWindow, isOpen, leadZone, nextOpen, timeIn, LeadZone, SendWindowSettings } from './sendWindow';
+import { getSendWindow, isOpen, leadZone, nextOpen, inHolidayBreak, timeIn, LeadZone, SendWindowSettings } from './sendWindow';
 import { updateUserSettings } from './userSettingsStore';
 
 interface QueueItem {
@@ -268,8 +268,11 @@ class DeliveryQueue {
       const nextAt = at ? at.toISOString() : null;
       const before = state.schedule.get(campaignId);
       if (before && before.nextAt === nextAt && before.waiting === waiting) continue;
+      const holiday = inHolidayBreak(zone.zone, now, settings);
       const reason = at
-        ? `Waiting for the right time to send. The next email goes out ${timeIn(zone.zone, at)} ${zone.place} time.`
+        ? holiday
+          ? `Paused for the holiday break (24 Dec – 2 Jan). The next email goes out ${timeIn(zone.zone, at)} ${zone.place} time. To send now, turn off the holiday pause in Settings, Send times.`
+          : `Waiting for the right time to send. The next email goes out ${timeIn(zone.zone, at)} ${zone.place} time.`
         : 'Waiting for the right time to send. Check the sending days in Settings.';
       const entry: CampaignSchedule = { waiting, nextAt, place: zone.place, reason };
       state.schedule.set(campaignId, entry);
