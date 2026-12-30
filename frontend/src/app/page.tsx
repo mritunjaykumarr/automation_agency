@@ -3,8 +3,9 @@
 import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '../store/authStore';
-import { Play, BarChart3, LogOut, Loader2, StopCircle, Pause, RefreshCw, Search, FileSpreadsheet, Settings2, CheckCircle2, AlertTriangle, X, Download, Users, FolderOpen, FlaskConical, BookOpen, ChevronDown, ExternalLink, Flame } from 'lucide-react';
+import { Play, BarChart3, LogOut, Loader2, StopCircle, Pause, RefreshCw, Search, FileSpreadsheet, Settings2, CheckCircle2, AlertTriangle, X, Download, Users, FolderOpen, FlaskConical, BookOpen, ChevronDown, ExternalLink, Flame, MessageSquareReply } from 'lucide-react';
 import { socket } from '../lib/socket';
+import { api } from '../lib/api';
 import { BACKEND_URL } from '../lib/api';
 import { MyLeads } from '../components/MyLeads';
 import { Analytics } from '../components/Analytics';
@@ -20,6 +21,7 @@ import { PhoneTabBar } from '../components/PhoneTabBar';
 import { currentSubscription, playTone } from '../lib/notifications';
 import { AppSplash } from '../components/AppSplash';
 import { NotifyPrompt } from '../components/NotifyPrompt';
+import { RepliesPage } from '../components/RepliesPage';
 import { NoAccess } from '../components/NoAccess';
 import { SenderPrompt } from '../components/SenderSettings';
 import { WarmupTab } from '../components/WarmupTab';
@@ -76,7 +78,7 @@ interface RawEmailRecord {
 
 
 
-type Tab = 'scraper' | 'leads' | 'campaigns' | 'analytics' | 'warmup' | 'settings' | 'test-mode';
+type Tab = 'scraper' | 'leads' | 'campaigns' | 'replies' | 'analytics' | 'warmup' | 'settings' | 'test-mode';
 
 export default function Home() {
   const router = useRouter();
@@ -124,9 +126,26 @@ export default function Home() {
   const [triggerLoading, setTriggerLoading] = useState(false);
   const [scraperError, setScraperError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>('scraper');
+  /** Replies from leads waiting for an answer (shown on the Replies menu item). */
+  const [openReplies, setOpenReplies] = useState(0);
+  // How many replies wait for an answer, kept fresh while any page is open.
+  useEffect(() => {
+    const token = session?.access_token;
+    if (!token) return;
+    const count = () =>
+      api<{ replies: { status: string }[] }>('/api/replies', token)
+        .then((data) => setOpenReplies(data.replies.filter((r) => r.status === 'draft' || r.status === 'failed').length))
+        .catch(() => undefined);
+    const first = window.setTimeout(count, 0);
+    for (const event of ['reply:draft', 'reply:sent', 'reply:failed']) socket.on(event, count);
+    return () => {
+      window.clearTimeout(first);
+      for (const event of ['reply:draft', 'reply:sent', 'reply:failed']) socket.off(event, count);
+    };
+  }, [session?.access_token]);
   // A notification can open a page: from the address (?tab=campaigns) or a message from the service worker.
   useEffect(() => {
-    const pages: Tab[] = ['scraper', 'leads', 'campaigns', 'analytics', 'warmup', 'settings', 'test-mode'];
+    const pages: Tab[] = ['scraper', 'leads', 'campaigns', 'replies', 'analytics', 'warmup', 'settings', 'test-mode'];
     const open = (tab: string | null) => {
       if (tab && (pages as string[]).includes(tab)) setActiveTab(tab as Tab);
     };
@@ -525,9 +544,10 @@ export default function Home() {
     { tab: 'scraper', label: 'Find leads', icon: Search, help: 'Search for businesses and collect their public contact details.' },
     { tab: 'leads', label: 'My leads', icon: Users, help: 'Every lead you have saved. Pick some to research, write to and email.' },
     { tab: 'campaigns', label: 'Campaigns', icon: FolderOpen, help: 'Each search is kept as a campaign with its own Google Sheet.' },
-    { tab: 'analytics', label: 'Results', icon: BarChart3, help: 'Emails sent, replies and meetings booked.' },
+    { tab: 'replies', label: 'Replies', icon: MessageSquareReply, help: 'Leads who wrote back. The AI writes an answer; you check it and it goes out in their working hours.' },
   ];
   const NAV_MORE: { tab: Tab; label: string; icon: typeof Search; help: string }[] = [
+    { tab: 'analytics', label: 'Results', icon: BarChart3, help: 'Emails sent, replies and meetings booked.' },
     { tab: 'warmup', label: 'Warm-up', icon: Flame, help: 'Build trust for your sending address by exchanging everyday emails between your accounts.' },
     { tab: 'settings', label: 'Settings', icon: Settings2, help: 'Your details, sender name and daily email limit.' },
     { tab: 'test-mode', label: 'Test mode', icon: FlaskConical, help: 'Try every step on one business before a real run.' },
@@ -606,6 +626,7 @@ export default function Home() {
         <item.icon className={`h-[17px] w-[17px] shrink-0 ${on ? 'text-[#23408F]' : 'text-[#848B98]'}`} strokeWidth={on ? 2.2 : 1.8} />
         {item.label}
         {item.tab === 'scraper' && isActive && <span className="ml-auto text-[12px] font-medium text-[#23408F]">{scraper.progressPercent}%</span>}
+        {item.tab === 'replies' && openReplies > 0 && <span className="ml-auto min-w-[20px] rounded-full bg-[#23408F] px-1.5 text-center text-[12px] font-semibold text-[#fff]">{openReplies}</span>}
       </button>
     );
   };
@@ -667,6 +688,7 @@ export default function Home() {
             name={username}
             onLogout={logout}
             searchPercent={isActive ? scraper.progressPercent : null}
+            badges={{ replies: openReplies }}
           />
           {/* Phones: a slim top bar here and a tab bar at the bottom, like an app */}
           <div className="sticky top-0 z-30 flex items-center justify-between border-b border-[#DDE0E6] bg-[#fff] px-4 py-2.5 md:hidden">
@@ -907,6 +929,8 @@ export default function Home() {
                 <NotifyPrompt />
                 <CollectedData />
               </>
+            ) : activeTab === 'replies' ? (
+              <RepliesPage onCount={setOpenReplies} />
             ) : activeTab === 'analytics' ? (
               <Analytics onStart={openNewSearch} />
             ) : activeTab === 'warmup' ? (

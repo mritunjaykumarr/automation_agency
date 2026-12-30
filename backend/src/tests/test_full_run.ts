@@ -635,6 +635,10 @@ async function main() {
     await api('/api/campaigns/sending-settings', { method: 'PUT', body: JSON.stringify({ sendWindow: { enabled: false } }) });
     await until('follow-up sent once hours allow', () => sentMail.length === before + 1);
     await until('count', async () => (await rowOf('office@city-plumb.example')).follow_up_count === 2);
+    // Give this extra send back, so the steps below keep the same daily allowance.
+    const { accountSendingTracker } = require('../services/accountSendingTracker') as typeof import('../services/accountSendingTracker');
+    const account = await accountSendingTracker.getAccountConfig('u1');
+    Object.assign(account, { emailsSentToday: account.emailsSentToday - 1, isCooldownActive: false, cooldownStartTime: undefined, nextAvailableTime: undefined, currentSendingStatus: 'idle' });
   });
   await step('a question gets an AI reply to edit and send at the right time, in the same thread', async () => {
     const replies = require('../services/replyDrafts') as typeof import('../services/replyDrafts');

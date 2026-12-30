@@ -18,7 +18,8 @@ function step(name: string, work: () => void) {
 }
 
 const zoneOf = (lead: Parameters<typeof leadZone>[0]) => leadZone(lead).zone;
-const on = { ...DEFAULT_SEND_WINDOW };
+const on = { ...DEFAULT_SEND_WINDOW, hours: 'best' as const, holidayBreak: true };
+const working = { ...DEFAULT_SEND_WINDOW };
 
 step('UK leads use London time', () => {
   assert.equal(zoneOf({ country: 'United Kingdom', contact_phone: '+1 312 555 0100' }), 'Europe/London');
@@ -64,7 +65,24 @@ step('the window is 8–10 am and 1–3 pm on working days', () => {
   assert.equal(isOpen('Europe/London', new Date('2027-01-16T09:00:00Z'), { ...on, enabled: false }), true);
 });
 
-step('no sending over Christmas and New Year, unless turned off', () => {
+step('by default emails go out 9 am – 5 pm on weekdays, their time, with no holiday pause', () => {
+  assert.equal(DEFAULT_SEND_WINDOW.hours, 'working');
+  assert.equal(DEFAULT_SEND_WINDOW.holidayBreak, false);
+  // Tue 12 Jan 2027, London (UTC+0).
+  assert.equal(isOpen('Europe/London', new Date('2027-01-12T08:59:00Z'), working), false);
+  assert.equal(isOpen('Europe/London', new Date('2027-01-12T09:00:00Z'), working), true);
+  assert.equal(isOpen('Europe/London', new Date('2027-01-12T12:00:00Z'), working), true);
+  assert.equal(isOpen('Europe/London', new Date('2027-01-12T16:59:00Z'), working), true);
+  assert.equal(isOpen('Europe/London', new Date('2027-01-12T17:00:00Z'), working), false);
+  // 4 pm in Los Angeles is midnight in London: open for the LA lead, closed for the London one.
+  const laAfternoon = new Date('2027-01-13T00:00:00Z');
+  assert.equal(isOpen('America/Los_Angeles', laAfternoon, working), true);
+  assert.equal(isOpen('Europe/London', laAfternoon, working), false);
+  // 30 December is a normal working day now.
+  assert.equal(isOpen('Europe/London', new Date('2026-12-30T11:40:00Z'), working), true);
+});
+
+step('no sending over Christmas and New Year, when the pause is on', () => {
   assert.equal(isOpen('Europe/London', new Date('2026-12-29T09:00:00Z'), on), false);
   assert.equal(isOpen('Europe/London', new Date('2026-12-29T09:00:00Z'), { ...on, holidayBreak: false }), true);
   assert.equal(nextOpen('Europe/London', new Date('2026-12-23T15:00:00Z'), on)!.toISOString(), '2027-01-04T08:00:00.000Z');
@@ -88,7 +106,7 @@ step('settings are cleaned', () => {
 step('times read naturally', () => {
   assert.equal(timeIn('America/New_York', new Date('2027-01-18T13:00:00Z')), 'Mon 18 Jan, 8:00 am');
   // The holiday pause: on 30 December the next UK slot is Monday 4 January (2 January is a Saturday).
-  const settings = { enabled: true, afternoon: true, days: [1, 2, 3, 4, 5], holidayBreak: true };
+  const settings = { enabled: true, hours: 'best' as const, afternoon: true, days: [1, 2, 3, 4, 5], holidayBreak: true };
   const wed = new Date('2026-12-30T11:40:00Z');
   assert.equal(inHolidayBreak('Europe/London', wed, settings), true);
   assert.equal(timeIn('Europe/London', nextOpen('Europe/London', wed, settings)!), 'Mon 4 Jan, 8:00 am');
