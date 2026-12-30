@@ -46,7 +46,7 @@ for (const [, table, body] of setupSql.matchAll(/ALTER TABLE public\.(\w+)\n([\s
 }
 
 // Send windows are off here so emails go out whatever the time; one step below turns them on.
-const db: Record<string, Row[]> = { push_subscriptions: [], app_secrets: [], leads: [], raw_email_records: [], user_tokens: [], user_settings: [{ user_id: 'u1', settings: { sendWindow: { enabled: false } } }], user_profiles: [], allowed_users: [], sender_usage: [], warmup_messages: [] };
+const db: Record<string, Row[]> = { push_subscriptions: [], app_secrets: [], leads: [], raw_email_records: [], user_tokens: [], user_settings: [{ user_id: 'u1', settings: { sendWindow: { enabled: false } } }], user_profiles: [], allowed_users: [], sender_usage: [], warmup_messages: [], reply_drafts: [] };
 const missingTables = new Set<string>();
 let nextId = 1;
 
@@ -67,6 +67,9 @@ function database(url: URL, init: RequestInit): Response {
       if (op === 'in') return value!.slice(1, -1).split(',').map((v) => v.replace(/"/g, '')).includes(String(cell));
       if (op === 'neq') return cell !== null && String(cell) !== value;
       if (op === 'is') return String(cell) === value;
+      if (op === 'lte') return cell !== null && String(cell) <= value!;
+      if (op === 'gte') return cell !== null && String(cell) >= value!;
+      if (op === 'lt') return cell !== null && String(cell) < value!;
       if (op === 'ilike') return String(cell ?? '').toLowerCase().includes(value!.replace(/%/g, '').toLowerCase());
       return String(cell) === value;
     };
@@ -81,7 +84,14 @@ function database(url: URL, init: RequestInit): Response {
   }
   const matching = rows.filter((row) => tests.every((t) => t(row)));
 
+  // .select() after an insert or update asks for the rows back.
+  const wantsRows = (headers.get('prefer') || '').includes('return=representation');
+  const answer = (out: Row[], status: number) =>
+    !wantsRows ? json(null, status === 200 ? 204 : status)
+      : headers.get('accept')?.includes('pgrst.object') ? json(out[0] ?? null, status)
+      : json(out, status);
   if (method === 'POST') {
+    const inserted: Row[] = [];
     for (const input of [JSON.parse(String(init.body))].flat()) {
       const unknown = Object.keys(input).find((key) => !known.has(key));
       if (unknown) return json({ code: 'PGRST204', message: `Could not find the '${unknown}' column of '${table}'` }, 400);
@@ -90,9 +100,13 @@ function database(url: URL, init: RequestInit): Response {
       if (existing) Object.assign(existing, input);
       else if (table === 'leads' && input.email && rows.some((r) => r.user_id === input.user_id && r.email === input.email)) {
         return json({ code: '23505', message: 'duplicate key value' }, 409);
-      } else rows.push({ id: String(nextId++).padStart(6, '0'), is_duplicate: false, created_at: new Date().toISOString(), discovered_at: new Date().toISOString(), ...input });
+      } else {
+        const row = { id: String(nextId++).padStart(6, '0'), is_duplicate: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), discovered_at: new Date().toISOString(), ...input };
+        rows.push(row);
+        inserted.push(row);
+      }
     }
-    return json(null, 201);
+    return answer(inserted, 201);
   }
   if (method === 'DELETE') {
     db[table] = rows.filter((row) => !matching.includes(row));
@@ -100,7 +114,7 @@ function database(url: URL, init: RequestInit): Response {
   }
   if (method === 'PATCH') {
     matching.forEach((row) => Object.assign(row, JSON.parse(String(init.body))));
-    return json(null, 204);
+    return answer(matching, 200);
   }
   const from = Number(url.searchParams.get('offset') || 0);
   const page = matching.slice(from, from + Number(url.searchParams.get('limit') || 1000));
@@ -252,6 +266,7 @@ function groqApi(init: RequestInit): Response {
   } else if (prompt.includes('You handle replies')) {
     answer = /call/.test(prompt.split('<prospect_reply>')[1]!.split('</prospect_reply>')[0]!) ? 'INTENT: MEETING' : 'INTENT: QUESTION\nGood question, I will confirm that.';
   } else if (prompt.includes('follow-up number')) answer = 'Just checking whether you saw my note.';
+  else if (prompt.includes('You write a reply email')) answer = prompt.includes('shorter') ? 'Thanks. I will confirm the price today.' : 'Thanks for asking. I will confirm the price and send it today.';
   else if (prompt.includes('select sales prospects')) {
     const lines = prompt.split('<results>')[1]!.split('</results>')[0]!.trim().split('\n');
     answer = JSON.stringify({ keep: lines.filter((l) => !l.includes('toolmaker')).map((l) => parseInt(l, 10)) });
@@ -603,6 +618,75 @@ async function main() {
     await until('follow-up', () => sentMail.length === before + 1);
     assert.equal(sentMail.at(-1)!.subject, 'Re: Edited');
     await until('count', async () => (await rowOf('office@city-plumb.example')).follow_up_count === 1);
+  });
+  await step('follow-ups wait for the lead\'s working hours', async () => {
+    const row = (await rowOf('office@city-plumb.example')).sheet_row_index;
+    await updateSheetRowColumns('u1', campaign, row, [{ range: 'AD', values: [[new Date(Date.now() - 4 * 86400000).toISOString()]] }]);
+    const day = ((new Date().getUTCDay() + 3) % 7) + 1; // a day that is not today anywhere
+    await api('/api/campaigns/sending-settings', { method: 'PUT', body: JSON.stringify({ sendWindow: { enabled: true, days: [day] } }) });
+    const before = sentMail.length;
+    const result: any = await (await api(`/api/campaigns/${campaign}/run-followups`, { method: 'POST' })).json();
+    assert.match(result.message, /Sending 1 follow-up/);
+    const { currentProgress } = require('../services/progressBoard') as typeof import('../services/progressBoard');
+    await until('waiting for working hours', () => currentProgress(campaign)?.stage === 'Follow-ups' && currentProgress(campaign)?.status === 'Scheduled');
+    assert.match(String(currentProgress(campaign)!.reason), /working hours.*next goes out/);
+    await wait(600);
+    assert.equal(sentMail.length, before, 'nothing goes out before their working hours');
+    await api('/api/campaigns/sending-settings', { method: 'PUT', body: JSON.stringify({ sendWindow: { enabled: false } }) });
+    await until('follow-up sent once hours allow', () => sentMail.length === before + 1);
+    await until('count', async () => (await rowOf('office@city-plumb.example')).follow_up_count === 2);
+    // Give this extra send back, so the steps below keep the same daily allowance.
+    const { accountSendingTracker } = require('../services/accountSendingTracker') as typeof import('../services/accountSendingTracker');
+    const account = await accountSendingTracker.getAccountConfig('u1');
+    Object.assign(account, { emailsSentToday: account.emailsSentToday - 1, isCooldownActive: false, cooldownStartTime: undefined, nextAvailableTime: undefined, currentSendingStatus: 'idle' });
+  });
+  await step('a question gets an AI reply to edit and send at the right time, in the same thread', async () => {
+    const replies = require('../services/replyDrafts') as typeof import('../services/replyDrafts');
+    inbox.push(mail('question', 'City Plumbing <office@city-plumb.example>', 'Re: Edited', 'How much would this cost?'));
+    await GmailMonitor.checkRepliesForUser('u1');
+    const listed: any = await (await api('/api/replies')).json();
+    const draft = listed.replies.find((r: any) => r.lead_email === 'office@city-plumb.example');
+    assert.ok(draft, 'the reply is listed');
+    assert.equal(draft.status, 'draft');
+    assert.equal(draft.draft, 'Good question, I will confirm that.', 'the AI answer is kept, not thrown away');
+    assert.equal(draft.thread_id, 'thread-question');
+    assert.equal(draft.their_message, 'How much would this cost?');
+    await GmailMonitor.checkRepliesForUser('u1');
+    assert.equal(db.reply_drafts!.length, 1, 'one draft per message');
+
+    // Edit, then ask the AI to rewrite with a note.
+    assert.equal((await api(`/api/replies/${draft.id}`, { method: 'PUT', body: JSON.stringify({ draft: '' }) })).status, 400);
+    const edited: any = await (await api(`/api/replies/${draft.id}`, { method: 'PUT', body: JSON.stringify({ draft: 'My own words.' }) })).json();
+    assert.equal(edited.draft, 'My own words.');
+    const rewritten: any = await (await api(`/api/replies/${draft.id}/write`, { method: 'POST', body: JSON.stringify({ instruction: 'shorter' }) })).json();
+    assert.equal(rewritten.draft, 'Thanks. I will confirm the price today.');
+
+    // "At the right time" outside their hours: it waits, and the sender leaves it.
+    const day = ((new Date().getUTCDay() + 3) % 7) + 1;
+    await api('/api/campaigns/sending-settings', { method: 'PUT', body: JSON.stringify({ sendWindow: { enabled: true, days: [day] } }) });
+    const before = sentMail.length;
+    const scheduled: any = await (await api(`/api/replies/${draft.id}/schedule`, { method: 'POST', body: JSON.stringify({ when: 'best' }) })).json();
+    assert.equal(scheduled.status, 'scheduled');
+    assert.ok(new Date(scheduled.send_at).getTime() > Date.now());
+    assert.match(scheduled.send_at_text, /\w{3} \d{1,2} \w{3}, 9:00 am .* time/);
+    assert.equal(await replies.sendDueReplies(new Date(Date.now() + 10 * 86400000)), 0, 'still outside their hours');
+    assert.equal(sentMail.length, before);
+    const back: any = await (await api(`/api/replies/${draft.id}/unschedule`, { method: 'POST' })).json();
+    assert.equal(back.status, 'draft');
+
+    // Send now: it goes out in the same Gmail thread, once.
+    await api(`/api/replies/${draft.id}/schedule`, { method: 'POST', body: JSON.stringify({ when: 'now' }) });
+    assert.equal(await replies.sendDueReplies(), 1);
+    const sent = sentMail.at(-1)!;
+    assert.equal(sent.to, 'office@city-plumb.example');
+    assert.equal(sent.threadId, 'thread-question');
+    assert.equal(sent.subject, 'Re: Edited');
+    assert.ok(sent.html.includes('Thanks. I will confirm the price today.'));
+    assert.equal(await replies.sendDueReplies(), 0, 'never sent twice');
+    assert.equal(db.reply_drafts![0]!.status, 'sent');
+    assert.equal((await rowOf('office@city-plumb.example')).ai_reply_status, 'Replied');
+    assert.equal((await api(`/api/replies/${draft.id}`, { method: 'PUT', body: JSON.stringify({ draft: 'too late' }) })).status, 409);
+    await api('/api/campaigns/sending-settings', { method: 'PUT', body: JSON.stringify({ sendWindow: { enabled: false } }) });
   });
   await step('emails can be sent from a confirmed "Send mail as" address, and never from an unconfirmed one', async () => {
     const listed: any = await (await api('/api/sender')).json();

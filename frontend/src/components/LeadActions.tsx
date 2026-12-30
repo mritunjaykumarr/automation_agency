@@ -39,7 +39,7 @@ interface Props {
 const STEPS: Array<{ action: Step; label: string; icon: typeof Search; hint: string }> = [
   { action: 'analyze', label: '1. AI analysis', icon: Search, hint: 'Studies each website and looks for a real opportunity' },
   { action: 'write', label: '2. Write emails', icon: PenLine, hint: 'Writes one email per lead. Runs the analysis first where it is missing. Sends nothing.' },
-  { action: 'send', label: '3. Send emails', icon: Send, hint: 'Sends the approved emails from your Gmail, each in its lead’s morning' },
+  { action: 'send', label: '3. Send emails', icon: Send, hint: 'Sends the approved emails from your Gmail, each in its lead’s working hours' },
 ];
 
 const CONTACTED = ['Sent', 'Sending', 'Bounced', 'Check Manually', 'Failed'];
@@ -128,11 +128,11 @@ export function LeadActions({ ids, picks, count, filter, onClear, onChanged }: P
   const nextHint = !count || running || !work
     ? null
     : nextStep === 'analyze'
-    ? 'Next: AI analysis. Or press Do all 3 steps and the emails go out by themselves in each lead’s morning.'
+    ? 'Next: AI analysis. Or press Do all 3 steps and the emails go out by themselves in each lead’s working hours.'
     : nextStep === 'write'
     ? 'Analysis is done. Next: write the emails. Or press Do all 3 steps to write and send them by themselves.'
     : nextStep === 'send'
-    ? 'Emails are written. Next: send them. Each goes out in its lead’s morning.'
+    ? 'Emails are written. Next: send them. Each goes out in its lead’s working hours, their time.'
     : 'Everything is done for the selected leads: they have been emailed, or their email needs your review.';
 
   return (
@@ -141,7 +141,7 @@ export function LeadActions({ ids, picks, count, filter, onClear, onChanged }: P
         <span className="mr-2 min-w-32 text-sm font-semibold text-white">{count ? `${leadsText} selected` : 'Select leads to start'}</span>
         <button
           type="button"
-          title="Analyses, writes and sends in one go. Each email goes out in its lead's morning. Emails that need review are not sent."
+          title="Analyses, writes and sends in one go. Each email goes out in its lead's working hours. Emails that need review are not sent."
           disabled={!count || running || busy}
           onClick={() => void askToSend('all')}
           className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"

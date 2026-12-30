@@ -1,3 +1,5 @@
+import { createReplyDraft } from '../services/replyDrafts';
+import { getSendWindow, isOpen, leadZone, nextOpen, timeIn } from '../services/sendWindow';
 import { reportProgress } from '../services/progressBoard';
 import { filterAllowedUserIds } from '../services/accessList';
 import { google } from 'googleapis';
@@ -23,6 +25,9 @@ import {
 } from '../services/replyService';
 
 const DAY = 24 * 60 * 60 * 1000;
+
+/** How often waiting follow-ups check whether a lead's working hours have started. */
+const FOLLOWUP_WAIT_MS = Number(process.env.SEND_WINDOW_CHECK_MS) || 30_000;
 
 export class GmailMonitor {
   private static isRunning = false;
@@ -229,12 +234,27 @@ export class GmailMonitor {
       return result.success;
     };
 
+    // Keeps the reply on the Replies page, with an AI answer to review and send at the right time.
+    const keepDraft = (intent: string, draft: string) =>
+      createReplyDraft({
+        userId,
+        campaignId,
+        lead,
+        theirMessage: message.text,
+        ...(message.subject ? { subject: message.subject } : {}),
+        ...(message.threadId ? { threadId: message.threadId } : {}),
+        ...(message.messageId ? { messageId: message.messageId } : {}),
+        intent,
+        draft,
+      });
+
     let decision;
     try {
       decision = await classifyReply(message.text, tenant);
     } catch (err: any) {
       logger.warn(`[GmailMonitor] Could not classify the reply from ${email}: ${err.message}`);
       await setStatus('Needs Your Reply');
+      await keepDraft('UNKNOWN', '');
       return { intent: 'UNKNOWN', bookingUrl: '', replySent: false, reply: '' };
     }
 
@@ -248,6 +268,7 @@ export class GmailMonitor {
       const replySent = await send(meetingReplyHtml(bookingUrl, tenant));
       if (!replySent) {
         await setStatus('Needs Your Reply');
+        await keepDraft('MEETING', `Thank you for your reply. I would be glad to speak with you.\n\nPlease choose a time that suits you: ${bookingUrl}`);
         return { intent: 'MEETING', bookingUrl, replySent, reply: '' };
       }
       await setStatus('Meeting Link Sent', [
@@ -271,6 +292,7 @@ export class GmailMonitor {
       pipelineOrchestrator.getCampaignMode(campaignId, userId) === 'automatic';
     const replySent = mayAnswer && decision.reply ? await send(plainReplyHtml(decision.reply, tenant)) : false;
     await setStatus(replySent ? 'Replied' : 'Needs Your Reply');
+    if (!replySent) await keepDraft('QUESTION', decision.reply);
     return { intent: 'QUESTION', bookingUrl: '', replySent, reply: decision.reply };
   }
 
@@ -385,12 +407,44 @@ export class GmailMonitor {
     const account = await accountSendingTracker.getAccountConfig(userId);
     const tenant = await getTenantProfile(userId);
     const provider = new GmailProvider();
-    const emit = (status: string, completed: number) =>
-      reportProgress(userId, { campaignId, stage: 'Follow-ups', status, total: leads.length, completed });
+    const emit = (status: string, completed: number, extra: { reason?: string; nextAt?: string | null } = {}) =>
+      reportProgress(userId, { campaignId, stage: 'Follow-ups', status, total: leads.length, completed, ...extra });
     let sent = 0;
+    // Each follow-up waits for its lead's working hours, like first emails.
+    let waiting = leads.map((lead) => ({ lead, zone: leadZone(lead) }));
+    let waited = false;
 
-    for (const [index, lead] of leads.entries()) {
+    while (waiting.length > 0) {
       if (!accountSendingTracker.canSend(account).allowed) break;
+      const settings = await getSendWindow(userId);
+      const moment = new Date();
+      const openIndex = waiting.findIndex((w) => isOpen(w.zone.zone, moment, settings));
+      if (openIndex < 0) {
+        const soonest = waiting
+          .map((w) => ({ w, at: nextOpen(w.zone.zone, moment, settings) }))
+          .filter((x) => x.at)
+          .sort((a, b) => a.at!.getTime() - b.at!.getTime())[0];
+        emit('Scheduled', sent, {
+          reason: soonest
+            ? `Follow-ups wait for the lead's working hours. The next goes out ${timeIn(soonest.w.zone.zone, soonest.at!)} ${soonest.w.zone.place} time.`
+            : 'Follow-ups wait for the sending days in Settings.',
+          nextAt: soonest?.at?.toISOString() ?? null,
+        });
+        waited = true;
+        await new Promise((res) => setTimeout(res, FOLLOWUP_WAIT_MS));
+        continue;
+      }
+      if (waited) {
+        // Time has passed: drop anyone who replied or no longer needs a follow-up.
+        waited = false;
+        await this.checkRepliesForUser(userId);
+        const fresh = new Map((await getSheetLeads(userId, campaignId)).map((l: any) => [l.sheet_row_index, l]));
+        waiting = waiting
+          .map((w) => ({ ...w, lead: fresh.get(w.lead.sheet_row_index) || w.lead }))
+          .filter((w) => fresh.has(w.lead.sheet_row_index) && this.needsFollowup(w.lead));
+        continue;
+      }
+      const { lead } = waiting.splice(openIndex, 1)[0]!;
       const number = (lead.follow_up_count || 0) + 1;
       const original = String(lead.generated_email_body || '')
         .replace(/<[^>]*>/g, ' ')
@@ -431,7 +485,7 @@ export class GmailMonitor {
         { range: 'AI', values: [[now]] },
       ]);
       emit('Running', sent);
-      if (index < leads.length - 1) await new Promise((res) => setTimeout(res, account.sendDelaySeconds * 1000));
+      if (waiting.length > 0) await new Promise((res) => setTimeout(res, account.sendDelaySeconds * 1000));
     }
     emit('Completed', sent);
   }

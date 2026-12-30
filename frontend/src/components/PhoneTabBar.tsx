@@ -20,10 +20,12 @@ interface Props<T extends string> {
   onLogout: () => void;
   /** Shown on Find leads while a search runs. */
   searchPercent: number | null;
+  /** Small counts on a tab, such as replies waiting. */
+  badges?: Partial<Record<T, number>>;
 }
 
 /** Bottom tab bar for phones (hidden from md up), with the rest of the pages in a "More" sheet. */
-export function PhoneTabBar<T extends string>({ main, more, active, onPick, email, name, onLogout, searchPercent }: Props<T>) {
+export function PhoneTabBar<T extends string>({ main, more, active, onPick, email, name, onLogout, searchPercent, badges }: Props<T>) {
   const [open, setOpen] = useState(false);
   const moreActive = more.some((item) => item.tab === active);
 
@@ -58,6 +60,9 @@ export function PhoneTabBar<T extends string>({ main, more, active, onPick, emai
                 <Icon className="h-[19px] w-[19px]" strokeWidth={on ? 2.2 : 1.8} />
               </span>
               <span className="max-w-full truncate px-0.5">{item.label}</span>
+              {!!badges?.[item.tab] && (
+                <span className="absolute right-[22%] top-1 min-w-[16px] rounded-full bg-[#B42330] px-1 text-center text-[10px] font-bold leading-4 text-[#fff]">{badges[item.tab]}</span>
+              )}
               {searchPercent !== null && item.tab === main[0]?.tab && (
                 <span className="absolute right-[18%] top-1 rounded-full bg-[#23408F] px-1 text-[9px] font-bold text-[#fff]">{searchPercent}%</span>
               )}

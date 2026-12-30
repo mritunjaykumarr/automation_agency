@@ -3,6 +3,8 @@ import { startWarmupWorker } from './workers/warmupWorker';
 import { startDeliveryResumer } from './workers/deliveryResumer';
 import senderRoutes from './routes/sender';
 import pushRoutes from './routes/push';
+import replyRoutes from './routes/replies';
+import { startReplySender } from './services/replyDrafts';
 import accessRoutes from './routes/access';
 import { isAllowed } from './services/accessList';
 
@@ -42,6 +44,7 @@ if (process.env.NODE_ENV !== 'test') {
   AIWorker.startWorker();
   startWarmupWorker();
   startDeliveryResumer();
+  void startReplySender();
 }
 
 const isProduction = process.env.NODE_ENV === 'production';
@@ -177,6 +180,7 @@ app.use('/api/access', accessRoutes);
 app.use('/api/sender', senderRoutes);
 app.use('/api/warmup', warmupRoutes);
 app.use('/api/push', pushRoutes);
+app.use('/api/replies', replyRoutes);
 
 const PORT = process.env.PORT || 5000;
 if (process.env.NODE_ENV !== 'test' && !process.env.SKIP_SERVER_LISTEN) {
